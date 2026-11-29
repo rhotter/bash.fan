@@ -2,10 +2,23 @@ import type { Metadata, Viewport } from "next"
 import { ThirdBaseTimeMachine } from "@/components/thirdbase-time-machine"
 import { sanitizeArchiveDeepLink } from "@/lib/thirdbase-constants"
 
+const THIRDBASE_TITLE = "BASH Circa 1999 (3rd Base)"
+const THIRDBASE_DESCRIPTION =
+  "Step back into 1990s Bay Area Street Hockey — a preserved archival snapshot of the original 3rd Base BASH website (1991–2000)."
+
 export const metadata: Metadata = {
-  title: "1990s BASH Website (3rd Base)",
-  description:
-    "Step back into 1990s Bay Area Street Hockey — a preserved archival snapshot of the original 3rd Base BASH website (1991–2000).",
+  title: THIRDBASE_TITLE,
+  description: THIRDBASE_DESCRIPTION,
+  openGraph: {
+    title: THIRDBASE_TITLE,
+    description: THIRDBASE_DESCRIPTION,
+    type: "website",
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: THIRDBASE_TITLE,
+    description: THIRDBASE_DESCRIPTION,
+  },
   robots: {
     index: false,
     follow: false,

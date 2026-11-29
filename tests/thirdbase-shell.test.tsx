@@ -5,6 +5,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { ConditionalFooter } from "@/components/conditional-footer"
 import { ThirdBaseTimeMachine } from "@/components/thirdbase-time-machine"
 import { metadata as thirdBaseMetadata, viewport as thirdBaseViewport } from "@/app/3rdbase/page"
+import ThirdBaseOGImage, {
+  alt as thirdBaseOgAlt,
+  contentType as thirdBaseOgContentType,
+  size as thirdBaseOgSize,
+} from "@/app/3rdbase/opengraph-image"
 import {
   fromRawArchiveUrl,
   sanitizeArchiveDeepLink,
@@ -366,10 +371,35 @@ describe("ThirdBaseTimeMachine shell", () => {
     }
   })
 
-  it("exports robots noindex and explicitly overrides root viewport maximumScale on /3rdbase", () => {
+  it("exports robots noindex, Open Graph/Twitter metadata, and explicitly overrides root viewport maximumScale on /3rdbase", () => {
     expect(thirdBaseMetadata.robots).toEqual({ index: false, follow: false })
+    expect(thirdBaseMetadata.openGraph).toMatchObject({
+      title: "BASH Circa 1999 (3rd Base)",
+      type: "website",
+    })
+    expect(thirdBaseMetadata.twitter).toMatchObject({
+      card: "summary_large_image",
+      title: "BASH Circa 1999 (3rd Base)",
+    })
     expect(Object.prototype.hasOwnProperty.call(thirdBaseViewport, "maximumScale")).toBe(true)
     expect(thirdBaseViewport.maximumScale).toBeUndefined()
+  })
+
+  it("generates a 1200x630 PNG Open Graph preview image using the 1999 BASH logo", async () => {
+    expect(thirdBaseOgSize).toEqual({ width: 1200, height: 630 })
+    expect(thirdBaseOgContentType).toBe("image/png")
+    expect(thirdBaseOgAlt).toContain("BASH")
+
+    const response = ThirdBaseOGImage()
+    expect(response.status).toBe(200)
+    expect(response.headers.get("content-type")).toContain("image/png")
+    const bytes = new Uint8Array(await response.arrayBuffer())
+    expect(bytes.length).toBeGreaterThan(1000)
+    // PNG magic bytes: 89 50 4E 47
+    expect(bytes[0]).toBe(0x89)
+    expect(bytes[1]).toBe(0x50)
+    expect(bytes[2]).toBe(0x4e)
+    expect(bytes[3]).toBe(0x47)
   })
 
   it("auto-opens the welcome notice modal once per session and re-opens via Info button", async () => {
