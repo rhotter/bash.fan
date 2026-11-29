@@ -139,9 +139,14 @@ export function parseZipBuffer(
     const meta = entries.get(normalizeZipKey(rawKey))
     if (!meta) return null
 
-    if (meta.uncompressedSize > maxEntryBytes) {
+    if (meta.uncompressedSize > maxEntryBytes || meta.compressedSize > maxEntryBytes) {
       throw new Error(
-        `ZIP entry "${meta.name}" exceeds maximum allowed size (${meta.uncompressedSize} > ${maxEntryBytes})`,
+        `ZIP entry "${meta.name}" exceeds maximum allowed size (${Math.max(meta.uncompressedSize, meta.compressedSize)} > ${maxEntryBytes})`,
+      )
+    }
+    if (meta.compressionMethod === 0 && meta.compressedSize !== meta.uncompressedSize) {
+      throw new Error(
+        `Invalid ZIP archive: stored entry "${meta.name}" size mismatch (${meta.compressedSize} !== ${meta.uncompressedSize})`,
       )
     }
 
@@ -288,9 +293,4 @@ export function getThirdBaseArchive(archivePath: string = getThirdBaseArchivePat
   cachedArchive = parseZipBuffer(buf)
   cachedArchivePath = archivePath
   return cachedArchive
-}
-
-export function resetThirdBaseArchiveCache(): void {
-  cachedArchive = null
-  cachedArchivePath = null
 }

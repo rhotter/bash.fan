@@ -6,8 +6,10 @@ import { ConditionalFooter } from "@/components/conditional-footer"
 import { ThirdBaseTimeMachine } from "@/components/thirdbase-time-machine"
 import { metadata as thirdBaseMetadata, viewport as thirdBaseViewport } from "@/app/3rdbase/page"
 import {
+  fromRawArchiveUrl,
   sanitizeArchiveDeepLink,
   THIRDBASE_DEFAULT_PATH,
+  toRawArchiveUrl,
 } from "@/lib/thirdbase-constants"
 import { THIRDBASE_EXTERNAL_LINKS } from "@/lib/thirdbase-manifest"
 
@@ -31,6 +33,7 @@ let root: Root
 beforeEach(() => {
   mockRoute.pathname = "/3rdbase"
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true)
+  window.sessionStorage.clear()
   container = document.createElement("div")
   document.body.append(container)
   root = createRoot(container)
@@ -55,6 +58,23 @@ describe("sanitizeArchiveDeepLink (?p= traversal & scheme protection)", () => {
     // Strips non-whitelisted params
     expect(sanitizeArchiveDeepLink("bash/GameStats.asp?GID=100&evil=1")).toBe(
       "bash/GameStats.asp?GID=100",
+    )
+    // Preserves Word-exported rulebook section anchors (colons, slashes, smart apostrophes, percent-encoding)
+    expect(sanitizeArchiveDeepLink("bash/jw/bash rulebook.htm#_Rule_101:_Commissioners")).toBe(
+      "bash/jw/bash rulebook.htm#_Rule_101:_Commissioners",
+    )
+    expect(sanitizeArchiveDeepLink("bash/jw/bash rulebook.htm#_Rule_213:_Tie-Breaking")).toBe(
+      "bash/jw/bash rulebook.htm#_Rule_213:_Tie-Breaking",
+    )
+    expect(toRawArchiveUrl("bash/jw/bash rulebook.htm#_Rule_101:_Commissioners")).toBe(
+      "/3rdbase/raw/bash/jw/bash%20rulebook.htm#_Rule_101:_Commissioners",
+    )
+    expect(
+      fromRawArchiveUrl("/3rdbase/raw/bash/jw/bash%20rulebook.htm", "", "#_Rule_101:_Commissioners"),
+    ).toBe("bash/jw/bash rulebook.htm#_Rule_101:_Commissioners")
+    // Strips unsafe fragments containing HTML/script characters
+    expect(sanitizeArchiveDeepLink("bash/jw/bash rulebook.htm#<script>alert(1)</script>")).toBe(
+      "bash/jw/bash rulebook.htm",
     )
   })
 
@@ -350,5 +370,345 @@ describe("ThirdBaseTimeMachine shell", () => {
     expect(thirdBaseMetadata.robots).toEqual({ index: false, follow: false })
     expect(Object.prototype.hasOwnProperty.call(thirdBaseViewport, "maximumScale")).toBe(true)
     expect(thirdBaseViewport.maximumScale).toBeUndefined()
+  })
+
+  it("auto-opens the welcome notice modal once per session and re-opens via Info button", async () => {
+    const showModalSpy = vi.fn(function (this: HTMLDialogElement) {
+      this.setAttribute("open", "")
+    })
+    const closeSpy = vi.fn(function (this: HTMLDialogElement, value?: string) {
+      if (value !== undefined) this.returnValue = value
+      this.removeAttribute("open")
+      this.dispatchEvent(new Event("close"))
+    })
+    const origShowModal = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, "showModal")
+    const origClose = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, "close")
+    Object.defineProperty(HTMLDialogElement.prototype, "showModal", {
+      configurable: true,
+      value: showModalSpy,
+    })
+    Object.defineProperty(HTMLDialogElement.prototype, "close", {
+      configurable: true,
+      value: closeSpy,
+    })
+
+    try {
+      await act(async () => {
+        root.render(<ThirdBaseTimeMachine initialPath={THIRDBASE_DEFAULT_PATH} />)
+      })
+
+      const dialog = container.querySelector("dialog") as HTMLDialogElement
+      expect(dialog).not.toBeNull()
+      expect(showModalSpy).toHaveBeenCalledTimes(1)
+      expect(dialog.open).toBe(true)
+      expect(dialog.getAttribute("closedby")).toBe("any")
+      expect(dialog.getAttribute("role")).toBeNull()
+      expect(dialog.getAttribute("aria-modal")).toBeNull()
+
+      const titleId = dialog.getAttribute("aria-labelledby")
+      expect(titleId).toBeTruthy()
+      const heading = document.getElementById(titleId!)
+      expect(dialog.contains(heading)).toBe(true)
+      expect(heading?.tagName).toBe("H1")
+      expect(heading?.textContent).toContain("Welcome to BASH Circa 1999")
+      expect(dialog.textContent).toContain("give current BASHers a look at where the league came from")
+      expect(dialog.textContent).toContain("Best viewed on desktop")
+      expect(dialog.textContent).toContain("Explore the 1999 Site")
+
+      // Dismissing records sessionStorage and resets returnValue
+      await act(async () => {
+        dialog.close("enter")
+      })
+      expect(dialog.open).toBe(false)
+      expect(dialog.returnValue).toBe("")
+      expect(window.sessionStorage.getItem("bash-3rdbase-welcome-dismissed")).toBe("1")
+
+      // Clicking Info re-opens the same modal with updated CTA copy
+      const infoBtn = container.querySelector('button[aria-label="About BASH Circa 1999"]') as HTMLButtonElement
+      expect(infoBtn).not.toBeNull()
+      await act(async () => {
+        infoBtn.click()
+      })
+      expect(showModalSpy).toHaveBeenCalledTimes(2)
+      expect(dialog.open).toBe(true)
+      expect(dialog.textContent).toContain("Back to 1999 Site")
+
+      // Verify <form method="dialog"> submit controls exist for both primary CTA and close icon
+      const form = dialog.querySelector('form[method="dialog"]')
+      expect(form).not.toBeNull()
+      expect(form?.querySelector('button[type="submit"][value="enter"]')).not.toBeNull()
+      expect(form?.querySelector('button[type="submit"][value="close"]')).not.toBeNull()
+
+      // Remounting in the same session does NOT auto-open again
+      await act(async () => {
+        root.unmount()
+      })
+      root = createRoot(container)
+      showModalSpy.mockClear()
+      await act(async () => {
+        root.render(<ThirdBaseTimeMachine initialPath={THIRDBASE_DEFAULT_PATH} />)
+      })
+      expect(showModalSpy).not.toHaveBeenCalled()
+    } finally {
+      if (origShowModal) {
+        Object.defineProperty(HTMLDialogElement.prototype, "showModal", origShowModal)
+      } else {
+        Reflect.deleteProperty(HTMLDialogElement.prototype, "showModal")
+      }
+      if (origClose) {
+        Object.defineProperty(HTMLDialogElement.prototype, "close", origClose)
+      } else {
+        Reflect.deleteProperty(HTMLDialogElement.prototype, "close")
+      }
+    }
+  })
+
+  it("handles light-dismiss fallback (ignoring right-click, inside-to-outside drags, and pointercancel) and sessionStorage failures", async () => {
+    const showModalSpy = vi.fn(function (this: HTMLDialogElement) {
+      this.setAttribute("open", "")
+    })
+    const closeSpy = vi.fn(function (this: HTMLDialogElement, value?: string) {
+      if (value !== undefined) this.returnValue = value
+      this.removeAttribute("open")
+      this.dispatchEvent(new Event("close"))
+    })
+    const origShowModal = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, "showModal")
+    const origClose = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, "close")
+    const origClosedBy = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, "closedBy")
+    Object.defineProperty(HTMLDialogElement.prototype, "showModal", {
+      configurable: true,
+      value: showModalSpy,
+    })
+    Object.defineProperty(HTMLDialogElement.prototype, "close", {
+      configurable: true,
+      value: closeSpy,
+    })
+    if (origClosedBy) {
+      Reflect.deleteProperty(HTMLDialogElement.prototype, "closedBy")
+    }
+
+    const storageError = new DOMException("Blocked", "SecurityError")
+    const origSessionStorage = Object.getOwnPropertyDescriptor(window, "sessionStorage")
+    const getItemSpy = vi.fn(() => {
+      throw storageError
+    })
+    const setItemSpy = vi.fn(() => {
+      throw storageError
+    })
+    Object.defineProperty(window, "sessionStorage", {
+      configurable: true,
+      value: {
+        getItem: getItemSpy,
+        setItem: setItemSpy,
+        removeItem: vi.fn(),
+        clear: vi.fn(),
+        key: vi.fn(),
+        length: 0,
+      },
+    })
+
+    const makePointerEvent = (
+      type: string,
+      opts: { clientX: number; clientY: number; button?: number; pointerType?: string },
+    ) => {
+      const ev = new MouseEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        clientX: opts.clientX,
+        clientY: opts.clientY,
+        button: opts.button ?? 0,
+      })
+      Object.defineProperty(ev, "pointerType", { value: opts.pointerType ?? "mouse" })
+      return ev
+    }
+
+    try {
+      await act(async () => {
+        root.render(<ThirdBaseTimeMachine initialPath={THIRDBASE_DEFAULT_PATH} />)
+      })
+
+      const dialog = container.querySelector("dialog") as HTMLDialogElement
+      expect(dialog.open).toBe(true)
+      vi.spyOn(dialog, "getBoundingClientRect").mockReturnValue({
+        left: 200,
+        right: 700,
+        top: 100,
+        bottom: 600,
+        width: 500,
+        height: 500,
+        x: 200,
+        y: 100,
+        toJSON: () => ({}),
+      })
+
+      // Right-clicking outside the dialog must NOT dismiss
+      await act(async () => {
+        dialog.dispatchEvent(makePointerEvent("pointerdown", { clientX: 50, clientY: 50, button: 2 }))
+        dialog.dispatchEvent(makePointerEvent("pointerup", { clientX: 50, clientY: 50, button: 2 }))
+      })
+      expect(closeSpy).not.toHaveBeenCalled()
+      expect(dialog.open).toBe(true)
+
+      // Dragging from inside the dialog and releasing on the backdrop must NOT dismiss
+      await act(async () => {
+        dialog.dispatchEvent(makePointerEvent("pointerdown", { clientX: 300, clientY: 300, button: 0 }))
+        dialog.dispatchEvent(makePointerEvent("pointerup", { clientX: 50, clientY: 50, button: 0 }))
+      })
+      expect(closeSpy).not.toHaveBeenCalled()
+
+      // pointercancel resets pressedOutside so a later stray pointerup outside does NOT dismiss
+      await act(async () => {
+        dialog.dispatchEvent(makePointerEvent("pointerdown", { clientX: 50, clientY: 50, button: 0 }))
+        dialog.dispatchEvent(makePointerEvent("pointercancel", { clientX: 50, clientY: 50, button: 0 }))
+        dialog.dispatchEvent(makePointerEvent("pointerup", { clientX: 50, clientY: 50, button: 0 }))
+      })
+      expect(closeSpy).not.toHaveBeenCalled()
+
+      // Primary mouse click outside the dialog rect dismisses cleanly even when sessionStorage throws
+      await act(async () => {
+        dialog.dispatchEvent(makePointerEvent("pointerdown", { clientX: 50, clientY: 50, button: 0 }))
+        dialog.dispatchEvent(makePointerEvent("pointerup", { clientX: 50, clientY: 50, button: 0 }))
+      })
+      expect(closeSpy).toHaveBeenCalledWith("backdrop")
+      expect(dialog.open).toBe(false)
+      expect(getItemSpy).toHaveBeenCalled()
+      expect(setItemSpy).toHaveBeenCalled()
+    } finally {
+      if (origShowModal) {
+        Object.defineProperty(HTMLDialogElement.prototype, "showModal", origShowModal)
+      } else {
+        Reflect.deleteProperty(HTMLDialogElement.prototype, "showModal")
+      }
+      if (origClose) {
+        Object.defineProperty(HTMLDialogElement.prototype, "close", origClose)
+      } else {
+        Reflect.deleteProperty(HTMLDialogElement.prototype, "close")
+      }
+      if (origClosedBy) {
+        Object.defineProperty(HTMLDialogElement.prototype, "closedBy", origClosedBy)
+      }
+      if (origSessionStorage) {
+        Object.defineProperty(window, "sessionStorage", origSessionStorage)
+      }
+    }
+  })
+
+  it("intercepts relative _external links even when WHATWG Origin.from() rejects relative URLs", async () => {
+    const firstExternal = Object.values(THIRDBASE_EXTERNAL_LINKS)[0]
+    expect(firstExternal).toBeDefined()
+
+    // Spec-accurate Origin.from(): parses absolute URLs only and throws TypeError on relative paths
+    vi.stubGlobal("Origin", {
+      from(value: unknown) {
+        if (typeof value !== "string" || !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(value)) {
+          throw new TypeError("Relative URL rejected by Origin.from")
+        }
+        const origin = new URL(value).origin
+        return {
+          _origin: origin,
+          isSameOrigin(other: { _origin: string }) {
+            return origin !== "null" && origin === other._origin
+          },
+        }
+      },
+    })
+
+    await act(async () => {
+      root.render(<ThirdBaseTimeMachine initialPath={THIRDBASE_DEFAULT_PATH} />)
+    })
+
+    const iframe = container.querySelector("iframe") as HTMLIFrameElement
+    const mockDoc = document.implementation.createHTMLDocument("1999 Home")
+    const link = mockDoc.createElement("a")
+    // Intentionally omit data-thirdbase-external to exercise the relative-href fallback path
+    link.setAttribute("href", `/3rdbase/raw/_external?id=${firstExternal.id}`)
+    link.textContent = "Keelerkom"
+    mockDoc.body.appendChild(link)
+
+    Object.defineProperty(iframe, "contentDocument", {
+      configurable: true,
+      value: mockDoc,
+    })
+    Object.defineProperty(iframe, "contentWindow", {
+      configurable: true,
+      value: {
+        location: {
+          href: `${window.location.origin}/3rdbase/raw/bash/jw/index.html`,
+          pathname: "/3rdbase/raw/bash/jw/index.html",
+          search: "",
+          hash: "",
+        },
+        history: { length: 1, back: vi.fn() },
+      },
+    })
+
+    await act(async () => {
+      iframe.dispatchEvent(new Event("load"))
+    })
+    await act(async () => {
+      link.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }))
+    })
+
+    expect(document.body.textContent).toContain("External 1990s Link")
+    expect(document.body.textContent).toContain(firstExternal.url)
+  })
+
+  it("syncs ?p= and toolbar URL on same-document iframe hashchange (e.g. rulebook anchors) and cleans up listener on unmount", async () => {
+    const replaceSpy = vi.spyOn(window.history, "replaceState")
+    await act(async () => {
+      root.render(<ThirdBaseTimeMachine initialPath="bash/jw/bash rulebook.htm" />)
+    })
+
+    const iframe = container.querySelector("iframe") as HTMLIFrameElement
+    const mockDoc = document.implementation.createHTMLDocument("BASH Rulebook")
+    const winEvents = new EventTarget()
+    const removeSpy = vi.spyOn(winEvents, "removeEventListener")
+    const mockLocation = {
+      href: `${window.location.origin}/3rdbase/raw/bash/jw/bash%20rulebook.htm`,
+      pathname: "/3rdbase/raw/bash/jw/bash%20rulebook.htm",
+      search: "",
+      hash: "",
+    }
+    Object.defineProperty(iframe, "contentDocument", {
+      configurable: true,
+      value: mockDoc,
+    })
+    Object.defineProperty(iframe, "contentWindow", {
+      configurable: true,
+      value: {
+        location: mockLocation,
+        history: { length: 1, back: vi.fn() },
+        addEventListener: winEvents.addEventListener.bind(winEvents),
+        removeEventListener: winEvents.removeEventListener.bind(winEvents),
+      },
+    })
+
+    await act(async () => {
+      iframe.dispatchEvent(new Event("load"))
+    })
+    replaceSpy.mockClear()
+
+    // Simulate clicking a same-document rulebook Table of Contents anchor
+    mockLocation.hash = "#_Rule_101:_Commissioners"
+    mockLocation.href = `${window.location.origin}/3rdbase/raw/bash/jw/bash%20rulebook.htm#_Rule_101:_Commissioners`
+    await act(async () => {
+      winEvents.dispatchEvent(new Event("hashchange"))
+    })
+
+    expect(replaceSpy).toHaveBeenCalledWith(
+      null,
+      "",
+      `/3rdbase?p=${encodeURIComponent("bash/jw/bash rulebook.htm#_Rule_101:_Commissioners")}`,
+    )
+    expect(container.textContent).toContain(
+      "www.3rdbase.com/bash/jw/bash rulebook.htm#_Rule_101:_Commissioners",
+    )
+
+    // Unmounting cleans up the hashchange listener
+    await act(async () => {
+      root.unmount()
+    })
+    expect(removeSpy).toHaveBeenCalledWith("hashchange", expect.any(Function))
+    root = createRoot(container)
   })
 })

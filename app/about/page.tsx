@@ -71,7 +71,7 @@ export default function AboutPage() {
                         >
                             <div>
                                 <div className="font-mono text-[10px] uppercase tracking-[0.22em] text-muted-foreground mb-1">Blast from the Past</div>
-                                <div className="text-base font-bold tracking-tight text-foreground">1990s BASH Website (3rd Base)</div>
+                                <div className="text-base font-bold tracking-tight text-foreground">BASH circa 1999 (3rd Base)</div>
                             </div>
                             <ArrowUpRight className="h-5 w-5 shrink-0 text-muted-foreground transition-all duration-200 group-hover:text-primary group-hover:-translate-y-0.5 group-hover:translate-x-0.5" />
                         </Link>

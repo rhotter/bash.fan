@@ -52,6 +52,23 @@ describe("thirdbase-zip Central Directory reader & builder", () => {
     expect(() => archive.readEntry("bash/big.html")).toThrow(/exceeds maximum allowed size/)
   })
 
+  it("enforces maxEntryBytes on compressedSize and rejects Stored size mismatches", () => {
+    // Build a 2048-byte Stored entry, then forge Central Directory uncompressedSize = 16
+    const storedZip = Buffer.from(
+      buildZipBuffer([{ name: "bash/stored.bin", data: Buffer.alloc(2048, 0x42), compress: false }]),
+    )
+    const cdOffset = storedZip.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]))
+    expect(cdOffset).toBeGreaterThan(0)
+    // Patch Central Directory uncompressedSize (offset + 24) to 16 while compressedSize stays 2048
+    storedZip.writeUInt32LE(16, cdOffset + 24)
+
+    const cappedArchive = parseZipBuffer(storedZip, 1024)
+    expect(() => cappedArchive.readEntry("bash/stored.bin")).toThrow(/exceeds maximum allowed size/)
+
+    const largerCapArchive = parseZipBuffer(storedZip, 4096)
+    expect(() => largerCapArchive.readEntry("bash/stored.bin")).toThrow(/size mismatch/)
+  })
+
   it("rejects corrupt or truncated buffers", () => {
     expect(() => parseZipBuffer(Buffer.from("not a zip"))).toThrow(/Invalid ZIP/)
     expect(() => parseZipBuffer(Buffer.alloc(64, 0))).toThrow(/End of Central Directory/)

@@ -1,7 +1,7 @@
 "use client"
 
 import Link from "next/link"
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useId, useRef, useState } from "react"
 import {
   ChevronDown,
   Copy,
@@ -30,7 +30,6 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import {
   formatLegacyDisplayUrl,
   fromRawArchiveUrl,
@@ -49,6 +48,8 @@ import {
 
 const LEGACY_DESKTOP_WIDTH = 1100
 const COMPACT_TOOLBAR_BREAKPOINT = 768 // matches Tailwind `md:` where compact toolbar switches to desktop pills
+const WELCOME_DISMISSED_STORAGE_KEY = "bash-3rdbase-welcome-dismissed"
+const LIGHT_DISMISS_DIALOG_ATTRS: Record<string, string> = { closedby: "any" }
 
 interface OriginLike {
   isSameOrigin(other: OriginLike): boolean
@@ -61,11 +62,14 @@ interface OriginConstructor {
 function isSameOriginUrl(candidateHref: string): boolean {
   if (typeof window === "undefined") return false
   try {
+    const candidate = new URL(candidateHref, window.location.href)
     const maybeOrigin = (globalThis as { Origin?: OriginConstructor }).Origin
     if (maybeOrigin && typeof maybeOrigin.from === "function") {
-      return maybeOrigin.from(candidateHref).isSameOrigin(maybeOrigin.from(window.location.href))
+      return (
+        candidate.origin !== "null" &&
+        maybeOrigin.from(candidate.href).isSameOrigin(maybeOrigin.from(window.location.href))
+      )
     }
-    const candidate = new URL(candidateHref, window.location.href)
     const current = new URL(window.location.href)
     return candidate.origin !== "null" && candidate.origin === current.origin
   } catch {
@@ -90,10 +94,15 @@ export function ThirdBaseTimeMachine({ initialPath }: { initialPath: string }) {
   const [topOffset, setTopOffset] = useState(56)
   const [stageWidth, setStageWidth] = useState(0)
   const [externalModal, setExternalModal] = useState<ThirdBaseExternalLink | null>(null)
+  const [welcomeReopened, setWelcomeReopened] = useState(false)
 
+  const welcomeTitleId = useId()
   const shellRef = useRef<HTMLDivElement | null>(null)
   const stageRef = useRef<HTMLDivElement | null>(null)
   const iframeRef = useRef<HTMLIFrameElement | null>(null)
+  const welcomeDialogRef = useRef<HTMLDialogElement | null>(null)
+  const enterArchiveBtnRef = useRef<HTMLButtonElement | null>(null)
+  const hasAutoOpenedWelcomeRef = useRef(false)
   const docCleanupRef = useRef<(() => void) | null>(null)
   const currentPathRef = useRef(currentPath)
   useEffect(() => {
@@ -221,47 +230,112 @@ export function ThirdBaseTimeMachine({ initialPath }: { initialPath: string }) {
     }
   }, [])
 
-  const attachIframeClickInterceptor = useCallback((doc: Document | null) => {
-    docCleanupRef.current?.()
-    docCleanupRef.current = null
-    if (!doc) return
+  const syncIframeLocation = useCallback((win: Window) => {
+    let href: string
+    let pathname: string
+    let search: string
+    let hash: string
+    try {
+      href = win.location.href
+      pathname = win.location.pathname
+      search = win.location.search
+      hash = win.location.hash
+    } catch {
+      return
+    }
 
-    const onClick = (event: MouseEvent) => {
-      const target = event.target as HTMLElement | null
-      const anchor = target?.closest?.("a") as HTMLAnchorElement | null
-      if (!anchor) return
+    if (!isSameOriginUrl(href)) return
 
-      const externalIdAttr = anchor.getAttribute("data-thirdbase-external")
-      let externalId = externalIdAttr
+    const archivePath = fromRawArchiveUrl(pathname, search, hash)
+    if (!archivePath) return
 
-      if (!externalId) {
-        const href = anchor.getAttribute("href") ?? ""
-        if (href && isSameOriginUrl(href)) {
-          try {
-            const parsed = new URL(href, window.location.href)
-            if (parsed.pathname.toLowerCase() === `${THIRDBASE_RAW_PREFIX}/_external`) {
-              externalId = parsed.searchParams.get("id")
+    setCurrentPath(archivePath)
+
+    const nextOuterUrl =
+      archivePath.toLowerCase() === THIRDBASE_DEFAULT_PATH.toLowerCase()
+        ? "/3rdbase"
+        : `/3rdbase?p=${encodeURIComponent(archivePath)}`
+
+    const currentOuterUrl = `${window.location.pathname}${window.location.search}`
+    if (currentOuterUrl !== nextOuterUrl) {
+      // Use replaceState (never pushState) to avoid the joint-session-history double-Back bug
+      window.history.replaceState(null, "", nextOuterUrl)
+    }
+  }, [])
+
+  const attachIframeListeners = useCallback(
+    (doc: Document | null, win: Window | null) => {
+      docCleanupRef.current?.()
+      docCleanupRef.current = null
+
+      const cleanups: Array<() => void> = []
+
+      if (doc) {
+        const onClick = (event: MouseEvent) => {
+          const target = event.target as HTMLElement | null
+          const anchor = target?.closest?.("a") as HTMLAnchorElement | null
+          if (!anchor) return
+
+          const externalIdAttr = anchor.getAttribute("data-thirdbase-external")
+          let externalId = externalIdAttr
+
+          if (!externalId) {
+            const href = anchor.getAttribute("href") ?? ""
+            if (href && isSameOriginUrl(href)) {
+              try {
+                const parsed = new URL(href, window.location.href)
+                if (parsed.pathname.toLowerCase() === `${THIRDBASE_RAW_PREFIX}/_external`) {
+                  externalId = parsed.searchParams.get("id")
+                }
+              } catch {
+                // ignore unparseable href
+              }
             }
-          } catch {
-            // ignore unparseable href
           }
+
+          if (!externalId) return
+          const record = getThirdBaseExternalLink(externalId)
+          if (!record) return
+
+          event.preventDefault()
+          event.stopPropagation()
+          setExternalModal(record)
+        }
+
+        doc.addEventListener("click", onClick, true)
+        cleanups.push(() => {
+          try {
+            doc.removeEventListener("click", onClick, true)
+          } catch {
+            // Ignore detached or cross-origin document cleanup errors
+          }
+        })
+      }
+
+      if (win && typeof win.addEventListener === "function") {
+        const onHashChange = () => {
+          syncIframeLocation(win)
+        }
+        win.addEventListener("hashchange", onHashChange)
+        if (typeof win.removeEventListener === "function") {
+          cleanups.push(() => {
+            try {
+              win.removeEventListener("hashchange", onHashChange)
+            } catch {
+              // Ignore detached or cross-origin window cleanup errors
+            }
+          })
         }
       }
 
-      if (!externalId) return
-      const record = getThirdBaseExternalLink(externalId)
-      if (!record) return
-
-      event.preventDefault()
-      event.stopPropagation()
-      setExternalModal(record)
-    }
-
-    doc.addEventListener("click", onClick, true)
-    docCleanupRef.current = () => {
-      doc.removeEventListener("click", onClick, true)
-    }
-  }, [])
+      if (cleanups.length > 0) {
+        docCleanupRef.current = () => {
+          for (const cleanup of cleanups) cleanup()
+        }
+      }
+    },
+    [syncIframeLocation],
+  )
 
   const handleIframeLoad = useCallback(() => {
     const iframe = iframeRef.current
@@ -276,18 +350,16 @@ export function ThirdBaseTimeMachine({ initialPath }: { initialPath: string }) {
       return
     }
 
-    attachIframeClickInterceptor(doc)
+    attachIframeListeners(doc, win)
 
     if (!win) return
     let href: string
     let pathname: string
     let search: string
-    let hash: string
     try {
       href = win.location.href
       pathname = win.location.pathname
       search = win.location.search
-      hash = win.location.hash
     } catch {
       return
     }
@@ -313,22 +385,8 @@ export function ThirdBaseTimeMachine({ initialPath }: { initialPath: string }) {
       return
     }
 
-    const archivePath = fromRawArchiveUrl(pathname, search, hash)
-    if (!archivePath) return
-
-    setCurrentPath(archivePath)
-
-    const nextOuterUrl =
-      archivePath.toLowerCase() === THIRDBASE_DEFAULT_PATH.toLowerCase()
-        ? "/3rdbase"
-        : `/3rdbase?p=${encodeURIComponent(archivePath)}`
-
-    const currentOuterUrl = `${window.location.pathname}${window.location.search}`
-    if (currentOuterUrl !== nextOuterUrl) {
-      // Use replaceState (never pushState) to avoid the joint-session-history double-Back bug
-      window.history.replaceState(null, "", nextOuterUrl)
-    }
-  }, [attachIframeClickInterceptor])
+    syncIframeLocation(win)
+  }, [attachIframeListeners, syncIframeLocation])
 
   // Recover missed initial iframe `load` event if the SSR iframe finished loading before React hydrated.
   useEffect(() => {
@@ -350,6 +408,100 @@ export function ThirdBaseTimeMachine({ initialPath }: { initialPath: string }) {
     }
   }, [handleIframeLoad])
 
+  const openWelcomeDialog = useCallback((reopened: boolean) => {
+    const dialog = welcomeDialogRef.current
+    if (!dialog) return
+    setWelcomeReopened(reopened)
+    if (!dialog.open) {
+      if (typeof dialog.showModal === "function") {
+        dialog.showModal()
+      } else {
+        dialog.setAttribute("open", "")
+      }
+      enterArchiveBtnRef.current?.focus()
+    }
+  }, [])
+
+  const handleWelcomeClose = useCallback(() => {
+    const dialog = welcomeDialogRef.current
+    if (dialog) {
+      // Reset returnValue after close so subsequent Esc/light-dismiss closes never leak stale values.
+      dialog.returnValue = ""
+    }
+    try {
+      window.sessionStorage.setItem(WELCOME_DISMISSED_STORAGE_KEY, "1")
+    } catch {
+      // Ignore storage errors in restricted browsing contexts.
+    }
+    setWelcomeReopened(true)
+  }, [])
+
+  // Auto-open the welcome/archive notice once per browser session on entry.
+  useEffect(() => {
+    if (hasAutoOpenedWelcomeRef.current) return
+    hasAutoOpenedWelcomeRef.current = true
+    let dismissed = false
+    try {
+      dismissed = window.sessionStorage.getItem(WELCOME_DISMISSED_STORAGE_KEY) === "1"
+    } catch {
+      // Ignore storage errors in restricted browsing contexts.
+    }
+    if (!dismissed) {
+      openWelcomeDialog(false)
+    } else {
+      setWelcomeReopened(true)
+    }
+  }, [openWelcomeDialog])
+
+  // Light-dismiss fallback for browsers without native <dialog closedby="any"> support (e.g. Safari).
+  useEffect(() => {
+    const dialog = welcomeDialogRef.current
+    if (!dialog) return
+    if (
+      typeof HTMLDialogElement === "undefined" ||
+      "closedBy" in HTMLDialogElement.prototype
+    ) {
+      return
+    }
+    const isOutside = (e: PointerEvent) => {
+      const r = dialog.getBoundingClientRect()
+      return (
+        e.clientX < r.left ||
+        e.clientX > r.right ||
+        e.clientY < r.top ||
+        e.clientY > r.bottom
+      )
+    }
+    let pressedOutside = false
+    const onPointerDown = (e: PointerEvent) => {
+      if (e.pointerType === "mouse" && e.button !== 0) return
+      pressedOutside = isOutside(e)
+    }
+    const onPointerUp = (e: PointerEvent) => {
+      if (e.pointerType === "mouse" && e.button !== 0) return
+      if (pressedOutside && isOutside(e) && dialog.open) {
+        if (typeof dialog.close === "function") {
+          dialog.close("backdrop")
+        } else {
+          dialog.removeAttribute("open")
+          handleWelcomeClose()
+        }
+      }
+      pressedOutside = false
+    }
+    const onPointerCancel = () => {
+      pressedOutside = false
+    }
+    dialog.addEventListener("pointerdown", onPointerDown)
+    dialog.addEventListener("pointerup", onPointerUp)
+    dialog.addEventListener("pointercancel", onPointerCancel)
+    return () => {
+      dialog.removeEventListener("pointerdown", onPointerDown)
+      dialog.removeEventListener("pointerup", onPointerUp)
+      dialog.removeEventListener("pointercancel", onPointerCancel)
+    }
+  }, [handleWelcomeClose])
+
   const activePathLower = currentPath.split("#")[0]?.toLowerCase() ?? ""
   const mobileScale =
     mobileFit && stageWidth > 0 && stageWidth < COMPACT_TOOLBAR_BREAKPOINT
@@ -359,33 +511,6 @@ export function ThirdBaseTimeMachine({ initialPath }: { initialPath: string }) {
 
   const browseExtras = THIRDBASE_EXTRAS.filter((e) => !e.download)
   const downloadExtras = THIRDBASE_EXTRAS.filter((e) => e.download)
-
-  const infoPopoverContent = (
-    <PopoverContent align="end" className="w-80 text-xs leading-relaxed space-y-2.5">
-      <div className="font-semibold text-foreground text-sm">About the 1990s BASH Archive</div>
-      <p className="text-muted-foreground">
-        Preserved snapshot of BASH&rsquo;s original 1990s web home on <span className="font-mono">www.3rdbase.com</span>, originally created by <strong>John Wilson</strong> (1999 portal, Legends &amp; Champions) and <strong>Steve Paltiel</strong> (1991&ndash;2000 stats, game recaps &amp; 2000 Fantasy BASH), archived by <strong>Kevin Aylesworth</strong>.
-      </p>
-      <ul className="list-disc pl-4 space-y-1 text-muted-foreground">
-        <li>
-          <strong>Archival adjustments:</strong> Personal email addresses and message-board IP addresses have been silently removed for privacy; 8 missing 90s images were restored from the Wayback Machine; and Steve Paltiel&rsquo;s commented-out 1998&ndash;99 headlines are flagged and restored on the Stats Hub.
-        </li>
-        <li>
-          <strong>Read-only snapshot:</strong> Message board pages reflect 2016 &amp; 2020 snapshots. Legacy <span className="font-mono">.xlt</span> spreadsheets open in Microsoft Office Protected View.
-        </li>
-      </ul>
-      <p className="text-muted-foreground border-t border-border pt-2">
-        Need a personal entry redacted or removed? Contact{" "}
-        <a
-          href="mailto:sf.bash.hockey@gmail.com"
-          className="text-primary underline underline-offset-2 hover:no-underline"
-        >
-          sf.bash.hockey@gmail.com
-        </a>
-        .
-      </p>
-    </PopoverContent>
-  )
 
   return (
     <div
@@ -416,14 +541,14 @@ export function ThirdBaseTimeMachine({ initialPath }: { initialPath: string }) {
       {/* Slim Time Machine Toolbar */}
       <div
         role="toolbar"
-        aria-label="1990s BASH Archive navigation"
+        aria-label="BASH Circa 1999 navigation"
         className="shrink-0 border-b border-border bg-card/95 px-2 sm:px-4"
       >
         <div className="mx-auto flex h-10 max-w-6xl items-center gap-1.5 sm:gap-2">
           {/* Desktop Navigation (>= 768px) */}
           <div className="hidden md:flex items-center gap-1 min-w-0 flex-1 overflow-x-auto">
             <span className="hidden lg:inline-block text-xs font-semibold text-foreground shrink-0 pr-1.5 border-r border-border mr-0.5">
-              1990s BASH Archive
+              BASH Circa 1999
             </span>
 
             {THIRDBASE_EXHIBITS.map((item) => {
@@ -557,19 +682,15 @@ export function ThirdBaseTimeMachine({ initialPath }: { initialPath: string }) {
               <span className="hidden md:inline">Copy</span>
             </button>
 
-            <Popover>
-              <PopoverTrigger asChild>
-                <button
-                  type="button"
-                  aria-label="About the 1990s BASH Archive"
-                  className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-                >
-                  <Info className="h-3.5 w-3.5" />
-                  <span className="hidden md:inline">Info</span>
-                </button>
-              </PopoverTrigger>
-              {infoPopoverContent}
-            </Popover>
+            <button
+              type="button"
+              onClick={() => openWelcomeDialog(true)}
+              aria-label="About BASH Circa 1999"
+              className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+            >
+              <Info className="h-3.5 w-3.5" />
+              <span className="hidden md:inline">Info</span>
+            </button>
           </div>
         </div>
       </div>
@@ -610,6 +731,79 @@ export function ThirdBaseTimeMachine({ initialPath }: { initialPath: string }) {
           className={isScaled ? "border-0 bg-white" : "h-full w-full border-0 bg-white"}
         />
       </div>
+
+      {/* Welcome / Archive Info Modal Overlay (native <dialog> with light-dismiss + Safari fallback) */}
+      <dialog
+        ref={welcomeDialogRef}
+        aria-labelledby={welcomeTitleId}
+        onClose={handleWelcomeClose}
+        {...LIGHT_DISMISS_DIALOG_ATTRS}
+        className="m-auto w-[calc(100%-2rem)] max-w-lg max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-xl border border-border bg-background p-0 text-foreground shadow-xl backdrop:bg-black/55 backdrop:backdrop-blur-[2px]"
+      >
+        <form method="dialog" className="relative p-6 space-y-4">
+          <div className="space-y-1 pr-7">
+            <p className="font-mono text-xs text-muted-foreground">
+              www.3rdbase.com &middot; 1991&ndash;2000
+            </p>
+            <h1
+              id={welcomeTitleId}
+              className="text-lg font-semibold tracking-tight text-foreground"
+            >
+              Welcome to BASH Circa 1999
+            </h1>
+          </div>
+
+          <p className="text-sm leading-relaxed text-muted-foreground">
+            We preserved BASH&rsquo;s original 1990s website to give current BASHers a look at where the league came from &mdash; originally built by{" "}
+            <strong className="font-medium text-foreground">John Wilson</strong> (1999 portal, Legends &amp; Champions) and{" "}
+            <strong className="font-medium text-foreground">Steve Paltiel</strong> (1991&ndash;2000 stats, game recaps &amp; 2000 Fantasy BASH), and archived by{" "}
+            <strong className="font-medium text-foreground">Kevin Aylesworth</strong>.
+          </p>
+
+          <ul className="rounded-lg border border-border bg-muted/50 px-4 py-3 text-xs leading-relaxed text-muted-foreground space-y-2 list-disc pl-7">
+            <li>
+              <strong className="font-medium text-foreground">Best viewed on desktop:</strong> Smartphones didn&rsquo;t exist yet, so these original fixed-width 1990s layouts work best on a larger screen.
+            </li>
+            <li>
+              <strong className="font-medium text-foreground">Archival adjustments:</strong> Personal email addresses and message-board IP addresses were silently removed for privacy; 8 missing 90s images were restored from the Wayback Machine; and Steve Paltiel&rsquo;s commented-out 1998&ndash;99 headlines are flagged and restored on the Stats Hub.
+            </li>
+            <li>
+              <strong className="font-medium text-foreground">Read-only snapshot:</strong> Message board pages reflect 2016 &amp; 2020 snapshots. Legacy <span className="font-mono">.xlt</span> spreadsheets open in Microsoft Office Protected View.
+            </li>
+          </ul>
+
+          <div className="flex flex-col-reverse gap-3 border-t border-border pt-3.5 sm:flex-row sm:items-center sm:justify-between">
+            <p className="text-[11px] leading-snug text-muted-foreground">
+              Need an entry redacted or removed? Contact{" "}
+              <a
+                href="mailto:sf.bash.hockey@gmail.com"
+                className="text-primary underline underline-offset-2 hover:no-underline"
+              >
+                sf.bash.hockey@gmail.com
+              </a>
+              .
+            </p>
+            <Button
+              ref={enterArchiveBtnRef}
+              type="submit"
+              value="enter"
+              size="sm"
+              className="shrink-0"
+            >
+              {welcomeReopened ? "Back to 1999 Site" : "Explore the 1999 Site"}
+            </Button>
+          </div>
+
+          <button
+            type="submit"
+            value="close"
+            aria-label="Close archive notice"
+            className="absolute top-4 right-4 rounded-xs p-1 text-muted-foreground opacity-70 transition-opacity hover:bg-muted hover:text-foreground hover:opacity-100 focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </form>
+      </dialog>
 
       {/* External 1990s Link Interstitial Dialog */}
       <Dialog

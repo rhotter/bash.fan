@@ -159,7 +159,7 @@ export function sanitizeArchiveDeepLink(raw: string | null | undefined): string 
     cleanQuery = outParams.toString()
   }
 
-  const safeHash = rawHash && /^[A-Za-z0-9_-]{1,64}$/.test(rawHash) ? `#${rawHash}` : ""
+  const safeHash = rawHash && /^[A-Za-z0-9_:./%\u2019'-]{1,128}$/.test(rawHash) ? `#${rawHash}` : ""
   const resolvedPath =
     normalizedPath.toLowerCase() === "bash" || normalizedPath.endsWith("/")
       ? `${normalizedPath.replace(/\/+$/, "")}/index.html`
