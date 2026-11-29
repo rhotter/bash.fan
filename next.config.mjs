@@ -13,6 +13,7 @@ const nextConfig = {
   // the CDN, but must also be traced into the serverless image functions.
   outputFileTracingIncludes: {
     '**/opengraph-image': ['./public/logo.png'],
+    '/3rdbase/opengraph-image': ['./public/images/3rdbase-bash-logo.png'],
     '/draft/*/opengraph-image': ['./public/images/draft-logo-sm.png'],
     '/{player,team,game}/*/opengraph-image': ['./public/team-logos/*.png'],
     '/3rdbase/raw/**': ['./data/3rdbase-archive.zip'],
