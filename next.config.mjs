@@ -15,6 +15,7 @@ const nextConfig = {
     '**/opengraph-image': ['./public/logo.png'],
     '/draft/*/opengraph-image': ['./public/images/draft-logo-sm.png'],
     '/{player,team,game}/*/opengraph-image': ['./public/team-logos/*.png'],
+    '/3rdbase/raw/**': ['./data/3rdbase-archive.zip'],
   },
 }
 

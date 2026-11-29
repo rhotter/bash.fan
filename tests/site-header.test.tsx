@@ -84,7 +84,7 @@ describe("Persistent public header", () => {
     expect(container.querySelector("header")).toBeNull()
   })
 
-  it.each(["/about", "/how-to", "/rulebook"])("keeps About selected on %s", async (pathname) => {
+  it.each(["/about", "/how-to", "/rulebook", "/3rdbase"])("keeps About selected on %s", async (pathname) => {
     route.pathname = pathname
     await render()
     expect(container.querySelector('nav a[href="/about"]')?.className).toContain("bg-secondary")
