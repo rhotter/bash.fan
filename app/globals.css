@@ -137,6 +137,15 @@ html body[data-scroll-locked] {
   padding-right: 0 !important;
 }
 
+/* Prevent page scrolling underneath native <dialog> modals (progressive enhancement). */
+dialog:modal {
+  overscroll-behavior: contain;
+}
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
 
 /* Match the native iOS team badges without clipping the logo artwork. */
 .team-logo-badge {

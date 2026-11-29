@@ -10,6 +10,6 @@ import { SiteFooter } from "@/components/site-footer"
  */
 export function ConditionalFooter({ initialDraftStatus }: { initialDraftStatus: PublicDraftStatus }) {
   const pathname = usePathname()
-  if (pathname.startsWith("/admin")) return null
+  if (pathname.startsWith("/admin") || pathname === "/3rdbase" || pathname.startsWith("/3rdbase/")) return null
   return <SiteFooter initialDraftStatus={initialDraftStatus} />
 }

@@ -44,7 +44,7 @@ export default function AboutPage() {
 
                 {/* Quick Links */}
                 <section className="mb-16 md:mb-20">
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-px bg-border rounded-xl overflow-hidden border border-border">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-px bg-border rounded-xl overflow-hidden border border-border">
                         <Link
                             href="/rulebook"
                             className="group relative flex items-center justify-between gap-4 bg-card px-6 py-5 transition-colors hover:bg-secondary/60"
@@ -62,6 +62,16 @@ export default function AboutPage() {
                             <div>
                                 <div className="font-mono text-[10px] uppercase tracking-[0.22em] text-muted-foreground mb-1">Browse</div>
                                 <div className="text-base font-bold tracking-tight text-foreground">How-To Guides</div>
+                            </div>
+                            <ArrowUpRight className="h-5 w-5 shrink-0 text-muted-foreground transition-all duration-200 group-hover:text-primary group-hover:-translate-y-0.5 group-hover:translate-x-0.5" />
+                        </Link>
+                        <Link
+                            href="/3rdbase"
+                            className="group relative flex items-center justify-between gap-4 bg-card px-6 py-5 transition-colors hover:bg-secondary/60"
+                        >
+                            <div>
+                                <div className="font-mono text-[10px] uppercase tracking-[0.22em] text-muted-foreground mb-1">Blast from the Past</div>
+                                <div className="text-base font-bold tracking-tight text-foreground">BASH circa 1999 (3rd Base)</div>
                             </div>
                             <ArrowUpRight className="h-5 w-5 shrink-0 text-muted-foreground transition-all duration-200 group-hover:text-primary group-hover:-translate-y-0.5 group-hover:translate-x-0.5" />
                         </Link>
