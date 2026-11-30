@@ -762,13 +762,13 @@ export function ThirdBaseTimeMachine({ initialPath }: { initialPath: string }) {
 
           <ul className="rounded-lg border border-border bg-muted/50 px-4 py-3 text-xs leading-relaxed text-muted-foreground space-y-2 list-disc pl-7">
             <li>
-              <strong className="font-medium text-foreground">Best viewed on desktop:</strong> Smartphones didn&rsquo;t exist yet, so these original fixed-width 1990s layouts work best on a larger screen.
+              <strong className="font-medium text-foreground">Best viewed on desktop:</strong> Smartphones didn&rsquo;t exist yet, so these 1990s layouts work best on a larger screen.
             </li>
             <li>
-              <strong className="font-medium text-foreground">Archival adjustments:</strong> Personal email addresses and message-board IP addresses were silently removed for privacy; 8 missing 90s images were restored from the Wayback Machine; and Steve Paltiel&rsquo;s commented-out 1998&ndash;99 headlines are flagged and restored on the Stats Hub.
+              <strong className="font-medium text-foreground">Archival adjustments:</strong> For privacy, emails, IPs, and some info were removed; missing images were restored from the Wayback Machine; and we restored headlines we could find from across seasons.
             </li>
             <li>
-              <strong className="font-medium text-foreground">Read-only snapshot:</strong> Message board pages reflect 2016 &amp; 2020 snapshots. Legacy <span className="font-mono">.xlt</span> spreadsheets open in Microsoft Office Protected View.
+              <strong className="font-medium text-foreground">Read-only snapshot:</strong> Some links/table functions do not work. Message board pages reflect 2016 &amp; 2020 snapshots.
             </li>
           </ul>
 
@@ -790,7 +790,7 @@ export function ThirdBaseTimeMachine({ initialPath }: { initialPath: string }) {
               size="sm"
               className="shrink-0"
             >
-              {welcomeReopened ? "Back to 1999 Site" : "Explore the 1999 Site"}
+              {welcomeReopened ? "Back to 1999 BASH" : "Explore 1999 BASH"}
             </Button>
           </div>
 
