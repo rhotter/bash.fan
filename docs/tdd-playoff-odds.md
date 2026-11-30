@@ -569,9 +569,9 @@ CREATE INDEX IF NOT EXISTS idx_playoff_odds_latest
 components/
 ├── playoff-odds-page-client.tsx   # Dedicated /playoff-odds page shell (SeasonSelector + PlayoffOddsView + ?chart=wheel URL sync)
 ├── playoff-odds-view.tsx          # Top-level client orchestrator (SWR, team selector, mode toggle, Season Trends / Championship Wheel tablist, completed-season replay, What-If locks)
-├── playoff-odds-filter-bar.tsx    # Top-level Teams & Stats Model selectors (desktop pills + mobile dropdowns)
-├── playoff-odds-league-charts.tsx # Default tab: Franchise-colored Points & Playoff Odds charts (Playoff Odds stacked above Points on mobile, single-row logo legend)
-├── playoff-odds-wheel.tsx         # 2nd tab (?chart=wheel): Pure-SVG MoneyPuck-inspired concentric Championship Wheel (powered by lib/playoff-wheel-geometry.ts) with desktop round panel & mobile focus strip
+├── playoff-odds-filter-bar.tsx    # Top-level Teams & Stats Model selectors (desktop pills + single-row mobile dropdowns)
+├── playoff-odds-league-charts.tsx # Default tab: Franchise-colored Points vs. .500 pace (1.5/GP, every-matchday gridlines) & Playoff Odds charts (Playoff Odds stacked above Points pace on mobile, single-row logo legend)
+├── playoff-odds-wheel.tsx         # 2nd tab (?chart=wheel): Pure-SVG MoneyPuck-inspired concentric Championship Wheel (powered by lib/playoff-wheel-geometry.ts) with floating slice callouts, standalone SVG export, desktop round panel, and < lg logo-only selector + horizontal path stepper
 ├── playoff-odds-table.tsx         # Signature Table #1: Playoff %, Cut lines, Seed 1..N heatmap with ± MC tooltip, Summary (Cup %, Avg Seed, Att, Strength, Full Str, RPI)
 ├── big-games-section.tsx          # Signature Section #2: Upcoming Big Games, 4-outcome table, rooting highlights, What-If outcome & collapsible What-If Attendance buttons (hidden on completed seasons)
 ├── team-odds-panel.tsx            # Dedicated Team View: 4 tooltipped scorecards, 3 trajectory tabs, What-If finish table (hidden when 0 games left)
@@ -609,7 +609,7 @@ components/
    - Seasonal edge cases: 0 GP pre-season, Summer all-teams-in, completed season, truncated `2019-2020`-style completed season with unplayed games.
 2. **Build & Static Checks**:
    - `pnpm test:run`
-   - `pnpm lint` (`eslint --max-warnings 0` clean)
+   - `pnpm lint` (`oxlint --deny-warnings` clean)
    - `pnpm build` (production webpack build + TypeScript strict verification)
 3. **End-to-End Browser Verification**:
    - Inspect `/standings?view=odds` and `/playoff-odds` on both Desktop (`1280×900`) and Mobile (`390×844`) against live read-only dev server:

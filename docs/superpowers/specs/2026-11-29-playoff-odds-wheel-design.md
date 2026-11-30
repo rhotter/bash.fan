@@ -2,7 +2,7 @@
 
 **Date:** 2026-11-29  
 **Branch:** `feat/playoff-odds-wheel` (`.worktrees/playoff-odds-wheel`)  
-**Status:** Implemented (uncommitted on branch `feat/playoff-odds-wheel`) (2026-11-29) — Includes Methodology Empirical Stats & PRD/TDD Updates  
+**Status:** Implemented on branch `feat/playoff-odds-wheel` ([PR #83](https://github.com/rhotter/bash.fan/pull/83), 2026-11-29) — Includes Polish, SVG Export, `.500` Pace Chart, Methodology Empirical Stats & PRD/TDD Updates  
 
 ---
 
@@ -255,7 +255,7 @@ Inside `<PlayoffOddsWheel />` (`rounded-lg border border-border/60 bg-card p-3 s
     - When no team is focused: clean ranked list of all teams showing logo, name, and `Win Cup %` (hovering a row highlights the team across all rings; clicking opens `TeamOddsPanel`).
 - **Mobile / Tablet (`< lg`):**
   - Full-width responsive `<svg viewBox="0 0 720 720">` scaling smoothly down to `340px` with zero clipping or horizontal scroll.
-  - Compact interactive **team focus strip** directly beneath the wheel: displays the tapped team's round-by-round pills (`Playoffs · Semis · Finals · Cup`) + `"View team"` button, or a concise tap hint + compact team-logo pill strip when none is selected.
+  - Skips verbose team-name buttons in favor of a compact **logo-only selector** directly beneath the wheel; tapping a logo or slice opens a single-row **horizontal playoff path stepper** (`Playoffs › Semis › Finals › Cup`) with a `×` close button and `"View team"` link.
 
 #### SVG Concentric Geometry & MoneyPuck Visual DNA
 - **Center `(360, 360)`**, `rOuter = 252`, `rCenterHole = 52`, `ringGap = 2.5`:
@@ -273,7 +273,7 @@ Inside `<PlayoffOddsWheel />` (`rounded-lg border border-border/60 bg-card p-3 s
     - Progression `t = ringCount > 1 ? ringIndex / (ringCount - 1) : 1` (`0` = outermost ring, `1` = innermost `Win Cup` ring).
     - **Standard / saturated colors** (`L <= 0.45`): blend outermost ring `38%` toward deep slate (`#0f172a`), stepping linearly to `100%` vivid `baseHex` on the innermost ring.
     - **Very light team colors** (`L > 0.45`, e.g., Yetis `#D3D3D3`, Roadrunners `#F9FAFB`, Loons `#E5D500`, Lazy Skater Dangle `#EBEBEB`): darken outer rings slightly more into readable mid-tones stepping brighter inward, and add a subtle `1px` `rgba(15, 23, 42, 0.14)` slice stroke so edges stay crisp on the light card surface.
-    - **Text contrast:** Auto-select `#111827` vs `#ffffff` per slice using WCAG relative luminance of that ring's actual fill (`L > 0.34 ? "#111827" : "#ffffff"`).
+    - **Text contrast:** Auto-select `#111827` vs `#ffffff` per slice using WCAG relative luminance of that ring's actual fill (`L > 0.24 ? "#111827" : "#ffffff"`, raised slightly above the `0.179` WCAG crossover so bold reds like `#F11616` keep crisp white text).
 - **Dynamic 12 o'clock ring labels (zero text-over-number collisions):**
   - Render each ring's title (`Make Playoffs`, `Make Semis`, `Make Finals`, `Win Cup`) at 12 o'clock (`x = 360`, `y = 360 - ringMidR`) inside a compact high-contrast neutral pill (`rgba(15, 23, 42, 0.78)` with white `11px` semi-bold text, `pointer-events="none"`).
   - Compute each ring's exact 12 o'clock avoidance half-angle dynamically: `avoidHalfDeg = Math.asin(Math.min(0.95, pillHalfWidth / ringMidR)) * (180 / Math.PI) + 4` (so the inner `"Win Cup"` ring clears `±27°` while the outer `"Make Playoffs"` ring only clears `±14°`).
@@ -286,19 +286,21 @@ Inside `<PlayoffOddsWheel />` (`rounded-lg border border-border/60 bg-card p-3 s
 - **Center hole (`r = 52`):**
   - Default (no team highlighted): Crisp vector **Trophy** icon with `"BASH Cup"` (Fall) / `"Summer Cup"` (Summer) micro-label — or the winning team's logo + `"Champion"` if `snapshot.championSlug` is set.
   - Highlighted team: Displays that team's logo + bold `winCupPct` (`"27.3%"` / `"Win Cup"`) right in the center.
-- **Synchronized interactions & accessibility:**
-  - Hovering/focusing any slice, logo, or summary row calls `onHighlight(team.slug)` → highlights that team across **all rings simultaneously** (dims other teams' slices to `opacity: 0.28`) and highlights the matching row in `PlayoffOddsTable` below.
-  - Clicking a slice/logo on mouse calls `onSelectTeam(team.slug)` to drill into `TeamOddsPanel`. On touch (`pointerType === "touch"`), tapping toggles highlight so mobile users can inspect the team's round-by-round strip without accidentally navigating away; a `"View team"` button in the strip opens `TeamOddsPanel`.
-  - Respect `prefers-reduced-motion` (disable opacity/fill CSS transitions under reduced motion).
+- **Synchronized interactions, floating callouts, SVG export & accessibility:**
+  - Hovering/focusing any slice, logo, or summary row calls `onHighlight(team.slug)` → highlights that team across **all rings simultaneously** via borderless dimming (other teams' slices dim to `opacity: 0.28`, with no heavy black hover stroke) and highlights the matching row in `PlayoffOddsTable` below.
+  - Hovering or keyboard-focusing a slice displays a floating MoneyPuck-style slice callout (`w-max`, automatically flipping below near the top edge, dismissed on global `Escape` or `pointercancel` / touch end) showing the team name, round label, exact percentage, and 95% MC margin.
+  - Clicking a slice/logo on mouse calls `onSelectTeam(team.slug)` to drill into `TeamOddsPanel`. On touch (`pointerType === "touch"`), tapping toggles highlight so mobile users can inspect the team's horizontal playoff path stepper without accidentally navigating away; a `"View team"` button opens `TeamOddsPanel`.
+  - A compact standalone **`SVG`** download button off to the side exports a self-contained SVG file with computed sRGB hex colors and inlined data-URI team logos.
+  - Uses `<svg role="group">` with `:focus-visible` outlines on interactive slices/logos and respects `prefers-reduced-motion` (disabling opacity/fill CSS transitions under reduced motion).
 
 ### 4.6 `PlayoffOddsTable` Summary Column (`components/playoff-odds-table.tsx`)
 
 Per user direction, add **only** **`Cup %`** inside the existing **Summary** column group (no `Semis %` or `Finals %` columns):
 - Add `"winCupPct"` to `SortKey` (default sort direction: `"desc"`, tiebreaking by `playoffPct` desc → `avgSeed` asc → `currentRank` asc).
 - Update Summary group header `colSpan`:
-  - Mobile (`mobileGroup === "details"`, `< sm`): `colSpan={5}` (`Cup %`, `Avg`, `Att`, `Str`, `RPI`)
-  - Desktop (`md+` / `sm+` details): `colSpan={6}` (`Cup %`, `Avg`, `Att`, `Str`, `Full Str`, `RPI`)
-- Place **`Cup %`** as the **first column** of the `Summary` group (visible on `mobileGroup === "details"` and `hidden md:table-cell` matching `Avg`), with sortable header button `"Cup %"` and tooltip `"Projected probability of winning the championship"`.
+  - Mobile (`mobileGroup === "details"`, `< sm`): `colSpan={5}` (`Cup %`, `Avg Seed`, `Att`, `Str`, `RPI`)
+  - Desktop (`md+` / `sm+` details): `colSpan={6}` (`Cup %`, `Avg Seed`, `Att`, `Str`, `Full Str`, `RPI`)
+- Place **`Cup %`** as the **first column** of the `Summary` group (visible on `mobileGroup === "details"` and `hidden md:table-cell` matching `Avg Seed`), with sortable header button `"Cup %"` and tooltip `"Projected probability of winning the championship"`.
 - Cell rendering (`cupPct = row.winCupPct ?? 0`):
   - If `snapshot.championSlug === row.slug` (decided champion): emerald pill `"Won"` (`bg-emerald-500/15 text-emerald-700 font-semibold`)
   - Else if `row.winCupPct === undefined || cupPct <= 0`: `"—"` (`text-muted-foreground/35`)

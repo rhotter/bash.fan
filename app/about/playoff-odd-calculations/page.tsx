@@ -109,7 +109,7 @@ const WORKFLOW_STEPS: ReadonlyArray<{ step: string; title: string; body: React.R
   {
     step: "06",
     title: "Deterministic historical matchday replay",
-    body: "Replay every completed matchday chronologically (10,000 runs for older dates, 100,000 for the immediately preceding matchday to prevent bye-week delta jitter) to generate the season trend charts and matchday-over-matchday change badges on demand.",
+    body: "Replay every completed matchday chronologically (10,000 runs for older dates, 100,000 for the immediately preceding matchday to prevent bye-week delta jitter) to generate the Season Trends charts (playoff odds and points vs. .500 pace at 1.5 pts/GP) and matchday-over-matchday change badges on demand.",
   },
 ]
 
@@ -417,7 +417,7 @@ const REFERENCES = [
         title: "MoneyPuck — NHL Playoff & Stanley Cup Odds (Peter Tanner)",
         href: "https://moneypuck.com/predictions.htm",
         detail:
-          "Visual inspiration for BASH's concentric Championship Wheel showing proportional team advancement from Make Playoffs inward to Win Cup.",
+          "Visual inspiration for BASH's concentric Championship Wheel (Make Playoffs inward to Win Cup) and points-above-.500-pace standings trend chart.",
       },
     ],
   },
