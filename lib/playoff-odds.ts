@@ -625,8 +625,6 @@ function resolveCompletedPostseason(
         for (const idx of sides) madeFinals.add(idx)
         if (s.clinchedIdx >= 0) {
           champIdx = s.clinchedIdx
-        } else if (s.winsA !== s.winsB) {
-          champIdx = s.winsA > s.winsB ? s.sideA : s.sideB
         }
       }
     }
@@ -649,7 +647,7 @@ function resolveCompletedPostseason(
       madeSemis.add(fa)
       madeSemis.add(fh)
 
-      // Tally wins in the Finals matchup (tiebreak: winner of finalGame)
+      // Require the Finals series to reach winsNeeded before naming a champion
       let faWins = 0
       let fhWins = 0
       for (const g of sorted) {
@@ -665,10 +663,10 @@ function resolveCompletedPostseason(
           }
         }
       }
-      if (faWins !== fhWins) {
-        champIdx = faWins > fhWins ? fa : fh
-      } else if (finalGame.awayScore! !== finalGame.homeScore!) {
-        champIdx = finalGame.awayScore! > finalGame.homeScore! ? fa : fh
+      if (faWins >= plan.finalWinsNeeded && faWins > fhWins) {
+        champIdx = fa
+      } else if (fhWins >= plan.finalWinsNeeded && fhWins > faWins) {
+        champIdx = fh
       }
 
       // Semifinalists = both Finalists + each Finalist's immediately preceding playoff opponent

@@ -2263,6 +2263,78 @@ describe("postseason bracket simulation & round odds", () => {
     for (const slug of teams) expect(bySlug[slug].roundPcts?.makePlayoffs).toBe(100)
   })
 
+  it("does not name a champion on a completed Fall season when a metadata-tagged Bo3 Finals is unclinched (1-0)", () => {
+    const teams = ["a", "b", "c", "d", "e", "f"]
+    const games = buildSyntheticSeason(teams, 2, 100) // all final
+    const playoffGames: PlayoffBracketGame[] = [
+      { id: "sfa1", date: "2026-04-11", awaySlug: "d", homeSlug: "a", awayScore: 1, homeScore: 4, status: "final", bracketRound: "semifinal", seriesId: "sf-a", seriesGameNumber: 1 },
+      { id: "sfa2", date: "2026-04-12", awaySlug: "a", homeSlug: "d", awayScore: 5, homeScore: 2, status: "final", bracketRound: "semifinal", seriesId: "sf-a", seriesGameNumber: 2 },
+      { id: "sfb1", date: "2026-04-11", awaySlug: "c", homeSlug: "b", awayScore: 2, homeScore: 3, status: "final", bracketRound: "semifinal", seriesId: "sf-b", seriesGameNumber: 1 },
+      { id: "sfb2", date: "2026-04-12", awaySlug: "b", homeSlug: "c", awayScore: 4, homeScore: 1, status: "final", bracketRound: "semifinal", seriesId: "sf-b", seriesGameNumber: 2 },
+      // Best-of-3 Finals: only Game 1 recorded, Games 2 & 3 still upcoming
+      { id: "fin1", date: "2026-04-18", awaySlug: "b", homeSlug: "a", awayScore: 2, homeScore: 5, status: "final", bracketRound: "final", seriesId: "final", seriesGameNumber: 1 },
+      { id: "fin2", date: "2026-04-19", awaySlug: "a", homeSlug: "b", awayScore: null, homeScore: null, status: "upcoming", bracketRound: "final", seriesId: "final", seriesGameNumber: 2 },
+      { id: "fin3", date: "2026-04-25", awaySlug: "b", homeSlug: "a", awayScore: null, homeScore: null, status: "upcoming", bracketRound: "final", seriesId: "final", seriesGameNumber: 3 },
+    ]
+
+    const snap = computePlayoffOdds({
+      seasonId: "2025-2026-unclinched-meta",
+      seasonName: "BASH 2025-2026",
+      seasonType: "fall",
+      seasonStatus: "completed",
+      configuredPlayoffTeams: 4,
+      actualPlayoffTeamCount: 4,
+      games,
+      playoffGames,
+      mode: "weighted",
+      iterations: 2_000,
+      includeTimeline: false,
+      includeTailProbes: false,
+    })
+
+    const bySlug = Object.fromEntries(snap.teams.map((t) => [t.slug, t]))
+    expect(snap.championSlug).toBeNull()
+    expect(bySlug.a.roundPcts?.makeFinals).toBe(100)
+    expect(bySlug.b.roundPcts?.makeFinals).toBe(100)
+    expect(bySlug.a.winCupPct).toBe(0)
+    expect(bySlug.b.winCupPct).toBe(0)
+  })
+
+  it("does not name a champion on a legacy completed Fall season when only 1 Finals game was recorded", () => {
+    const teams = ["a", "b", "c", "d", "e", "f"]
+    const games = buildSyntheticSeason(teams, 2, 100) // all final
+    const playoffGames: PlayoffBracketGame[] = [
+      { id: "g1", date: "2026-04-11", time: "10:00am", awaySlug: "d", homeSlug: "a", awayScore: 1, homeScore: 4, status: "final", gameType: "playoff", bracketRound: null, seriesId: null, seriesGameNumber: null },
+      { id: "g2", date: "2026-04-12", time: "10:00am", awaySlug: "a", homeSlug: "d", awayScore: 5, homeScore: 2, status: "final", gameType: "playoff", bracketRound: null, seriesId: null, seriesGameNumber: null },
+      { id: "g3", date: "2026-04-11", time: "12:00pm", awaySlug: "c", homeSlug: "b", awayScore: 2, homeScore: 3, status: "final", gameType: "playoff", bracketRound: null, seriesId: null, seriesGameNumber: null },
+      { id: "g4", date: "2026-04-12", time: "12:00pm", awaySlug: "b", homeSlug: "c", awayScore: 4, homeScore: 1, status: "final", gameType: "playoff", bracketRound: null, seriesId: null, seriesGameNumber: null },
+      // Only 1 Finals game recorded (not enough to clinch Fall Bo3)
+      { id: "g5", date: "2026-04-18", time: "11:00am", awaySlug: "b", homeSlug: "a", awayScore: 2, homeScore: 5, status: "final", gameType: "playoff", bracketRound: null, seriesId: null, seriesGameNumber: null },
+    ]
+
+    const snap = computePlayoffOdds({
+      seasonId: "2025-2026-unclinched-legacy",
+      seasonName: "BASH 2025-2026",
+      seasonType: "fall",
+      seasonStatus: "completed",
+      configuredPlayoffTeams: 4,
+      actualPlayoffTeamCount: 4,
+      games,
+      playoffGames,
+      mode: "weighted",
+      iterations: 2_000,
+      includeTimeline: false,
+      includeTailProbes: false,
+    })
+
+    const bySlug = Object.fromEntries(snap.teams.map((t) => [t.slug, t]))
+    expect(snap.championSlug).toBeNull()
+    expect(bySlug.a.roundPcts?.makeFinals).toBe(100)
+    expect(bySlug.b.roundPcts?.makeFinals).toBe(100)
+    expect(bySlug.a.winCupPct).toBe(0)
+    expect(bySlug.b.winCupPct).toBe(0)
+  })
+
   it("simulates live in-progress playoffs with partial Bo3 scores, Game-1-only resolved tbd series, and conditional playoff stateHash", () => {
     const teams = ["a", "b", "c", "d", "e", "f", "g"]
     const games = buildSyntheticSeason(teams, 2, 100) // all regular-season games final; seed order a,b,c,d,e,f,g
