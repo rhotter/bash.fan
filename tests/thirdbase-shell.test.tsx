@@ -443,7 +443,8 @@ describe("ThirdBaseTimeMachine shell", () => {
       expect(heading?.textContent).toContain("Welcome to BASH Circa 1999")
       expect(dialog.textContent).toContain("give current BASHers a look at where the league came from")
       expect(dialog.textContent).toContain("Best viewed on desktop")
-      expect(dialog.textContent).toContain("Explore the 1999 Site")
+      expect(dialog.textContent).toContain("Explore 1999 BASH")
+      expect(dialog.textContent).not.toContain("Protected View")
 
       // Dismissing records sessionStorage and resets returnValue
       await act(async () => {
@@ -461,7 +462,7 @@ describe("ThirdBaseTimeMachine shell", () => {
       })
       expect(showModalSpy).toHaveBeenCalledTimes(2)
       expect(dialog.open).toBe(true)
-      expect(dialog.textContent).toContain("Back to 1999 Site")
+      expect(dialog.textContent).toContain("Back to 1999 BASH")
 
       // Verify <form method="dialog"> submit controls exist for both primary CTA and close icon
       const form = dialog.querySelector('form[method="dialog"]')
