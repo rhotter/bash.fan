@@ -54,23 +54,30 @@ export function StandingsContent({
   const [oddsChart, setOddsChart] = useState<PlayoffOddsChartView>(paramChart)
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([])
 
-  // Sync state when Next.js client navigation updates searchParams (e.g. clicking SiteHeader "Standings" link)
+  // Sync state when Next.js client navigation updates searchParams (e.g. clicking SiteHeader "Standings" link).
+  // Guard oddsMode/oddsChart by paramView === "odds" so leaving the Playoff Odds tab via replaceState
+  // (which strips ?mode and ?chart from the URL) does not wipe the preserved React state before returning.
   useEffect(() => {
     setView(paramView)
     setSelectedTeam(paramTeam)
-    setOddsMode(paramMode)
-    setOddsChart(paramChart)
+    if (paramView === "odds") {
+      setOddsMode(paramMode)
+      setOddsChart(paramChart)
+    }
   }, [paramView, paramTeam, paramMode, paramChart])
 
   // Listen for browser Back / Forward navigation
   useEffect(() => {
     const onPopState = () => {
       const params = new URLSearchParams(window.location.search)
-      setView(parseViewParam(params.get("view")))
+      const nextView = parseViewParam(params.get("view"))
+      setView(nextView)
       setSelectedTeam(params.get("team") || undefined)
-      const m = params.get("mode")
-      setOddsMode(isValidPlayoffOddsMode(m) ? m : "weighted")
-      setOddsChart(parsePlayoffOddsChartView(params.get("chart")))
+      if (nextView === "odds") {
+        const m = params.get("mode")
+        setOddsMode(isValidPlayoffOddsMode(m) ? m : "weighted")
+        setOddsChart(parsePlayoffOddsChartView(params.get("chart")))
+      }
     }
     window.addEventListener("popstate", onPopState)
     return () => window.removeEventListener("popstate", onPopState)

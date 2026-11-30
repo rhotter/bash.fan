@@ -193,10 +193,6 @@ export function TeamOddsPanel({
     typeof team.fullStrength === "number" && Number.isFinite(team.fullStrength)
       ? team.fullStrength
       : team.strength
-  const attendanceDelta =
-    typeof team.attendanceDelta === "number" && Number.isFinite(team.attendanceDelta)
-      ? team.attendanceDelta
-      : 0
 
   const attendanceTierLabel =
     team.attendanceTier === "low"
@@ -329,13 +325,6 @@ export function TeamOddsPanel({
             {isGoalWeightedMode(snapshot.mode) && (
               <span className="ml-1.5 text-[11px] font-medium text-muted-foreground">
                 · Full .{Math.round(fullStrength * 1000).toString().padStart(3, "0")}
-                {avgAttendance !== null && Math.abs(attendanceDelta) >= 0.001 && (
-                  <span>
-                    {" "}
-                    ({attendanceDelta >= 0 ? "+" : ""}
-                    {attendanceDelta.toFixed(3)})
-                  </span>
-                )}
               </span>
             )}
           </div>

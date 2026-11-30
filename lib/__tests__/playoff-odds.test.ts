@@ -2446,4 +2446,214 @@ describe("postseason bracket simulation & round odds", () => {
     expect(piCombinedSemis).toBeCloseTo(100, 1)
     expect(bySlug.b.roundPcts?.makeSemis).toBe(100)
   })
+
+  it("derives live-playoff makePlayoffs from seriesMap on resolved regular-season ties and conserves 6/7-spot live brackets", () => {
+    // 1. Tie across the #5/#6 cut (teams e & f identically tied through GF); league placed e into play-in with d
+    const teams7 = ["a", "b", "c", "d", "e", "f", "g"]
+    const gamesTieCut: PlayoffSimGame[] = []
+    let gid = 1
+    for (let r = 0; r < 2; r++) {
+      for (let i = 0; i < teams7.length; i++) {
+        for (let j = i + 1; j < teams7.length; j++) {
+          let awayScore: number
+          let homeScore: number
+          if (i === 4 && j === 5) {
+            // e and f split 4-2 identically across the two rounds
+            awayScore = r === 0 ? 4 : 2
+            homeScore = r === 0 ? 2 : 4
+          } else if ((i === 4 || i === 5) && j === 6) {
+            awayScore = 5
+            homeScore = 2
+          } else if (i < 4 && (j === 4 || j === 5)) {
+            awayScore = 5
+            homeScore = 2
+          } else {
+            awayScore = i < j ? 4 : 2
+            homeScore = i < j ? 2 : 4
+          }
+          gamesTieCut.push(
+            makeGame({
+              id: `tc${gid++}`,
+              date: `2026-11-${String(1 + (gid % 20)).padStart(2, "0")}`,
+              awaySlug: teams7[i],
+              homeSlug: teams7[j],
+              awayScore,
+              homeScore,
+              status: "final",
+            })
+          )
+        }
+      }
+    }
+
+    // e already won play-in over d -> e MUST have makePlayoffs = 100% (>= makeSemis = 100%) and f MUST have 0%!
+    const liveCutTie: PlayoffBracketGame[] = [
+      { id: "pi1", date: "2027-04-11", awaySlug: "e", homeSlug: "d", awayScore: 5, homeScore: 2, status: "final", bracketRound: "play-in", seriesId: "play-in", seriesGameNumber: 1 },
+      { id: "sfa1", date: "2027-04-17", awaySlug: "e", homeSlug: "a", awayScore: null, homeScore: null, status: "upcoming", bracketRound: "semifinal", seriesId: "sf-a", seriesGameNumber: 1 },
+      { id: "sfb1", date: "2027-04-17", awaySlug: "c", homeSlug: "b", awayScore: null, homeScore: null, status: "upcoming", bracketRound: "semifinal", seriesId: "sf-b", seriesGameNumber: 1 },
+      { id: "fin1", date: "2027-04-25", awaySlug: "tbd", homeSlug: "tbd", awayScore: null, homeScore: null, status: "upcoming", bracketRound: "final", seriesId: "final", seriesGameNumber: 1 },
+    ]
+    const cutSnap = computePlayoffOdds({
+      seasonId: "test-live-cut-tie",
+      seasonName: "Live Cut Tie",
+      seasonType: "fall",
+      seasonStatus: "active",
+      configuredPlayoffTeams: 5,
+      games: gamesTieCut,
+      playoffGames: liveCutTie,
+      mode: "50_50",
+      iterations: 4_000,
+      includeTimeline: false,
+      includeTailProbes: false,
+    })
+    const cutBySlug = Object.fromEntries(cutSnap.teams.map((t) => [t.slug, t]))
+    expect(cutBySlug.e.roundPcts?.makePlayoffs).toBe(100)
+    expect(cutBySlug.e.roundPcts?.makeSemis).toBe(100)
+    expect(cutBySlug.d.roundPcts?.makePlayoffs).toBe(100)
+    expect(cutBySlug.d.roundPcts?.makeSemis).toBe(0)
+    expect(cutBySlug.f.roundPcts?.makePlayoffs).toBe(0)
+    for (const t of cutSnap.teams) {
+      const rp = t.roundPcts!
+      expect(rp.makePlayoffs!).toBeGreaterThanOrEqual(rp.makeSemis!)
+      expect(rp.makeSemis!).toBeGreaterThanOrEqual(rp.makeFinals!)
+      expect(rp.makeFinals!).toBeGreaterThanOrEqual(rp.winCup!)
+    }
+
+    // 2. Live 6-spot Summer bracket (qf-b finalized: e beats d; qf-d upcoming)
+    const teams6 = ["a", "b", "c", "d", "e", "f"]
+    const games6: PlayoffSimGame[] = []
+    let g6id = 1
+    for (let i = 0; i < teams6.length; i++) {
+      for (let j = i + 1; j < teams6.length; j++) {
+        games6.push(
+          makeGame({
+            id: `s6g${g6id++}`,
+            date: `2026-07-${String(1 + (g6id % 20)).padStart(2, "0")}`,
+            awaySlug: teams6[i],
+            homeSlug: teams6[j],
+            awayScore: 4,
+            homeScore: 2,
+            status: "final",
+          })
+        )
+      }
+    }
+    const live6Po: PlayoffBracketGame[] = [
+      { id: "qfb", date: "2026-08-10", awaySlug: "e", homeSlug: "d", awayScore: 6, homeScore: 3, status: "final", bracketRound: "quarterfinal", seriesId: "qf-b", seriesGameNumber: 1 },
+      { id: "qfd", date: "2026-08-10", awaySlug: "f", homeSlug: "c", awayScore: null, homeScore: null, status: "upcoming", bracketRound: "quarterfinal", seriesId: "qf-d", seriesGameNumber: 1 },
+      { id: "sfa", date: "2026-08-17", awaySlug: "e", homeSlug: "a", awayScore: null, homeScore: null, status: "upcoming", bracketRound: "semifinal", seriesId: "sf-a", seriesGameNumber: 1 },
+      { id: "sfb", date: "2026-08-17", awaySlug: "tbd", homeSlug: "b", awayScore: null, homeScore: null, status: "upcoming", bracketRound: "semifinal", seriesId: "sf-b", seriesGameNumber: 1 },
+      { id: "fin", date: "2026-08-24", awaySlug: "tbd", homeSlug: "tbd", awayScore: null, homeScore: null, status: "upcoming", bracketRound: "final", seriesId: "final", seriesGameNumber: 1 },
+    ]
+    const snap6 = computePlayoffOdds({
+      seasonId: "test-live-6spot",
+      seasonName: "Live 6 Spot",
+      seasonType: "summer",
+      seasonStatus: "active",
+      configuredPlayoffTeams: null,
+      games: games6,
+      playoffGames: live6Po,
+      mode: "50_50",
+      iterations: 4_000,
+      includeTimeline: false,
+      includeTailProbes: false,
+    })
+    const sumSemis6 = snap6.teams.reduce((s, t) => s + (t.roundPcts?.makeSemis ?? 0), 0)
+    const sumFinals6 = snap6.teams.reduce((s, t) => s + (t.roundPcts?.makeFinals ?? 0), 0)
+    const sumCup6 = snap6.teams.reduce((s, t) => s + (t.winCupPct ?? 0), 0)
+    expect(sumSemis6).toBeCloseTo(400, 1)
+    expect(sumFinals6).toBeCloseTo(200, 1)
+    expect(sumCup6).toBeCloseTo(100, 1)
+    const s6BySlug = Object.fromEntries(snap6.teams.map((t) => [t.slug, t]))
+    expect(s6BySlug.e.roundPcts?.makeSemis).toBe(100)
+    expect(s6BySlug.d.roundPcts?.makeSemis).toBe(0)
+
+    // 3. Live 7-spot Summer bracket (play-in finalized: g beats f)
+    const live7Po: PlayoffBracketGame[] = [
+      { id: "pi7", date: "2026-08-08", awaySlug: "g", homeSlug: "f", awayScore: 5, homeScore: 4, status: "final", bracketRound: "play-in", seriesId: "play-in", seriesGameNumber: 1 },
+      { id: "qfb7", date: "2026-08-10", awaySlug: "e", homeSlug: "d", awayScore: null, homeScore: null, status: "upcoming", bracketRound: "quarterfinal", seriesId: "qf-b", seriesGameNumber: 1 },
+      { id: "qfd7", date: "2026-08-10", awaySlug: "g", homeSlug: "c", awayScore: null, homeScore: null, status: "upcoming", bracketRound: "quarterfinal", seriesId: "qf-d", seriesGameNumber: 1 },
+      { id: "sfa7", date: "2026-08-17", awaySlug: "tbd", homeSlug: "a", awayScore: null, homeScore: null, status: "upcoming", bracketRound: "semifinal", seriesId: "sf-a", seriesGameNumber: 1 },
+      { id: "sfb7", date: "2026-08-17", awaySlug: "tbd", homeSlug: "b", awayScore: null, homeScore: null, status: "upcoming", bracketRound: "semifinal", seriesId: "sf-b", seriesGameNumber: 1 },
+      { id: "fin7", date: "2026-08-24", awaySlug: "tbd", homeSlug: "tbd", awayScore: null, homeScore: null, status: "upcoming", bracketRound: "final", seriesId: "final", seriesGameNumber: 1 },
+    ]
+    const snap7 = computePlayoffOdds({
+      seasonId: "test-live-7spot",
+      seasonName: "Live 7 Spot",
+      seasonType: "summer",
+      seasonStatus: "active",
+      configuredPlayoffTeams: null,
+      games: gamesTieCut,
+      playoffGames: live7Po,
+      mode: "50_50",
+      iterations: 4_000,
+      includeTimeline: false,
+      includeTailProbes: false,
+    })
+    const s7BySlug = Object.fromEntries(snap7.teams.map((t) => [t.slug, t]))
+    expect(s7BySlug.f.roundPcts?.makePlayoffs).toBe(100)
+    expect(s7BySlug.f.roundPcts?.makeSemis).toBe(0)
+    expect(s7BySlug.g.roundPcts?.makeSemis).toBeGreaterThan(40)
+    expect(snap7.teams.reduce((s, t) => s + (t.winCupPct ?? 0), 0)).toBeCloseTo(100, 1)
+
+    // 4. Sibling live series with tied #1/#2 seeds (sf-b = b vs c, sf-a = tbd vs tbd):
+    // b must NOT be duplicated into sf-a (makeSemis <= 100%, sum(makeFinals) === 200%, a still gets sf-a)
+    const teamsTiedTop = ["a", "b", "c", "d", "e", "f", "g"]
+    const gamesTiedTop: PlayoffSimGame[] = []
+    let tid = 1
+    for (let r = 0; r < 2; r++) {
+      for (let i = 0; i < teamsTiedTop.length; i++) {
+        for (let j = i + 1; j < teamsTiedTop.length; j++) {
+          let awayScore: number
+          let homeScore: number
+          if (i === 0 && j === 1) {
+            awayScore = r === 0 ? 4 : 2
+            homeScore = r === 0 ? 2 : 4
+          } else if (i < 2 && j >= 2) {
+            awayScore = 5
+            homeScore = 2
+          } else {
+            awayScore = i < j ? 4 : 2
+            homeScore = i < j ? 2 : 4
+          }
+          gamesTiedTop.push(
+            makeGame({
+              id: `tt${tid++}`,
+              date: `2026-11-${String(1 + (tid % 20)).padStart(2, "0")}`,
+              awaySlug: teamsTiedTop[i],
+              homeSlug: teamsTiedTop[j],
+              awayScore,
+              homeScore,
+              status: "final",
+            })
+          )
+        }
+      }
+    }
+    const siblingPartialPo: PlayoffBracketGame[] = [
+      { id: "spi", date: "2027-04-11", awaySlug: "e", homeSlug: "d", awayScore: null, homeScore: null, status: "upcoming", bracketRound: "play-in", seriesId: "play-in", seriesGameNumber: 1 },
+      { id: "ssfa", date: "2027-04-17", awaySlug: "tbd", homeSlug: "tbd", awayScore: null, homeScore: null, status: "upcoming", bracketRound: "semifinal", seriesId: "sf-a", seriesGameNumber: 1 },
+      { id: "ssfb", date: "2027-04-17", awaySlug: "c", homeSlug: "b", awayScore: null, homeScore: null, status: "upcoming", bracketRound: "semifinal", seriesId: "sf-b", seriesGameNumber: 1 },
+      { id: "sfin", date: "2027-04-25", awaySlug: "tbd", homeSlug: "tbd", awayScore: null, homeScore: null, status: "upcoming", bracketRound: "final", seriesId: "final", seriesGameNumber: 1 },
+    ]
+    const sibSnap = computePlayoffOdds({
+      seasonId: "test-sibling-tied-live",
+      seasonName: "Sibling Tied Live",
+      seasonType: "fall",
+      seasonStatus: "active",
+      configuredPlayoffTeams: 5,
+      games: gamesTiedTop,
+      playoffGames: siblingPartialPo,
+      mode: "50_50",
+      iterations: 4_000,
+      includeTimeline: false,
+      includeTailProbes: false,
+    })
+    const sibBySlug = Object.fromEntries(sibSnap.teams.map((t) => [t.slug, t]))
+    expect(sibBySlug.a.roundPcts?.makeSemis).toBe(100)
+    expect(sibBySlug.b.roundPcts?.makeSemis).toBe(100)
+    expect(sibSnap.teams.reduce((s, t) => s + (t.roundPcts?.makeSemis ?? 0), 0)).toBeCloseTo(400, 1)
+    expect(sibSnap.teams.reduce((s, t) => s + (t.roundPcts?.makeFinals ?? 0), 0)).toBeCloseTo(200, 1)
+    expect(sibSnap.teams.reduce((s, t) => s + (t.winCupPct ?? 0), 0)).toBeCloseTo(100, 1)
+  })
 })

@@ -771,6 +771,83 @@ function resolveLiveSeriesParticipants(
 }
 
 /**
+ * Pins teams explicitly named in entry-round live playoff series into their corresponding
+ * seed slots in `order` via swaps so regular-season tie shuffles never duplicate a team
+ * across sibling series (e.g. placing the same tied team in both sf-a and sf-b).
+ */
+function reconcileOrderWithLiveSeries(
+  order: Int16Array,
+  playoffSpots: number,
+  seriesMap: Map<string, ParsedBracketSeries>
+): void {
+  const T = order.length
+  const pinnedSlots = new Uint8Array(T)
+
+  const pinSlot = (teamIdx: number, targetPos: number) => {
+    if (teamIdx < 0 || targetPos < 0 || targetPos >= T || pinnedSlots[targetPos]) return
+    if (order[targetPos] === teamIdx) {
+      pinnedSlots[targetPos] = 1
+      return
+    }
+    let curPos = -1
+    for (let i = 0; i < T; i++) {
+      if (order[i] === teamIdx) {
+        curPos = i
+        break
+      }
+    }
+    if (curPos >= 0 && !pinnedSlots[curPos]) {
+      const displaced = order[targetPos]
+      order[targetPos] = teamIdx
+      order[curPos] = displaced
+      pinnedSlots[targetPos] = 1
+    }
+  }
+
+  const pinSideA = (seriesId: string, posA: number) => {
+    const s = seriesMap.get(seriesId)
+    if (s && s.sideA >= 0) pinSlot(s.sideA, posA)
+  }
+
+  const pinBothSides = (seriesId: string, posA: number, posB: number) => {
+    const s = seriesMap.get(seriesId)
+    if (!s) return
+    if (s.sideA >= 0) pinSlot(s.sideA, posA)
+    if (s.sideB >= 0 && s.sideB !== s.sideA) pinSlot(s.sideB, posB)
+  }
+
+  if (playoffSpots === 2) {
+    pinBothSides("final", 0, 1)
+  } else if (playoffSpots === 3) {
+    pinSideA("final", 0)
+    pinBothSides("sf-b", 1, 2)
+  } else if (playoffSpots === 4) {
+    pinBothSides("sf-a", 0, 3)
+    pinBothSides("sf-b", 1, 2)
+  } else if (playoffSpots === 5) {
+    pinSideA("sf-a", 0)
+    pinBothSides("sf-b", 1, 2)
+    pinBothSides("play-in", 3, 4)
+  } else if (playoffSpots === 6) {
+    pinSideA("sf-a", 0)
+    pinSideA("sf-b", 1)
+    pinBothSides("qf-d", 2, 5)
+    pinBothSides("qf-b", 3, 4)
+  } else if (playoffSpots === 7) {
+    pinSideA("sf-a", 0)
+    pinSideA("sf-b", 1)
+    pinSideA("qf-d", 2)
+    pinBothSides("qf-b", 3, 4)
+    pinBothSides("play-in", 5, 6)
+  } else if (playoffSpots >= 8) {
+    pinBothSides("qf-a", 0, 7)
+    pinBothSides("qf-c", 1, 6)
+    pinBothSides("qf-d", 2, 5)
+    pinBothSides("qf-b", 3, 4)
+  }
+}
+
+/**
  * Runs one iteration of an active/live bracket respecting finalized series & partial Bo3 scores.
  */
 function simulateLiveBracketOnce(
@@ -780,10 +857,22 @@ function simulateLiveBracketOnce(
   seriesMap: Map<string, ParsedBracketSeries>,
   teamStrength: ArrayLike<number>,
   rng: () => number,
+  playoffHits: Int32Array,
+  playoffSeen: Int32Array,
   semiHits: Int32Array,
+  semiSeen: Int32Array,
   finalHits: Int32Array,
+  finalSeen: Int32Array,
+  iterStamp: number,
   cupHits: Int32Array
 ): void {
+  const creditRound = (idx: number, hits: Int32Array, seen: Int32Array) => {
+    if (idx >= 0 && seen[idx] !== iterStamp) {
+      seen[idx] = iterStamp
+      hits[idx]++
+    }
+  }
+
   const playSeries = (
     seriesId: string,
     fallbackA: number,
@@ -792,10 +881,12 @@ function simulateLiveBracketOnce(
   ): { a: number; b: number; winner: number } => {
     const s = seriesMap.get(seriesId)
     const [a, b, wA, wB] = resolveLiveSeriesParticipants(s, fallbackA, fallbackB)
+    creditRound(a, playoffHits, playoffSeen)
+    creditRound(b, playoffHits, playoffSeen)
     const needed = s?.winsNeeded ?? defaultWinsNeeded
-    if (a < 0 || b < 0) {
+    if (a < 0 || b < 0 || a === b) {
       const solo = a >= 0 ? a : b
-      return { a, b, winner: solo }
+      return { a, b: a === b ? -1 : b, winner: solo }
     }
     const winner = simSeries(a, b, needed, teamStrength, rng, wA, wB)
     return { a, b, winner }
@@ -810,8 +901,8 @@ function simulateLiveBracketOnce(
   if (playoffSpots === 3) {
     const sf = playSeries("sf-b", order[1], order[2], plan.semiWinsNeeded)
     const fin = playSeries("final", order[0], sf.winner, plan.finalWinsNeeded)
-    if (fin.a >= 0) finalHits[fin.a]++
-    if (fin.b >= 0 && fin.b !== fin.a) finalHits[fin.b]++
+    creditRound(fin.a, finalHits, finalSeen)
+    creditRound(fin.b, finalHits, finalSeen)
     if (fin.winner >= 0) cupHits[fin.winner]++
     return
   }
@@ -820,8 +911,8 @@ function simulateLiveBracketOnce(
     const sfA = playSeries("sf-a", order[0], order[3], plan.semiWinsNeeded)
     const sfB = playSeries("sf-b", order[1], order[2], plan.semiWinsNeeded)
     const fin = playSeries("final", sfA.winner, sfB.winner, plan.finalWinsNeeded)
-    if (fin.a >= 0) finalHits[fin.a]++
-    if (fin.b >= 0 && fin.b !== fin.a) finalHits[fin.b]++
+    creditRound(fin.a, finalHits, finalSeen)
+    creditRound(fin.b, finalHits, finalSeen)
     if (fin.winner >= 0) cupHits[fin.winner]++
     return
   }
@@ -830,13 +921,13 @@ function simulateLiveBracketOnce(
     const pi = playSeries("play-in", order[3], order[4], plan.playInWinsNeeded)
     const sfA = playSeries("sf-a", order[0], pi.winner, plan.semiWinsNeeded)
     const sfB = playSeries("sf-b", order[1], order[2], plan.semiWinsNeeded)
-    if (sfA.a >= 0) semiHits[sfA.a]++
-    if (sfA.b >= 0 && sfA.b !== sfA.a) semiHits[sfA.b]++
-    if (sfB.a >= 0) semiHits[sfB.a]++
-    if (sfB.b >= 0 && sfB.b !== sfB.a) semiHits[sfB.b]++
+    creditRound(sfA.a, semiHits, semiSeen)
+    creditRound(sfA.b, semiHits, semiSeen)
+    creditRound(sfB.a, semiHits, semiSeen)
+    creditRound(sfB.b, semiHits, semiSeen)
     const fin = playSeries("final", sfA.winner, sfB.winner, plan.finalWinsNeeded)
-    if (fin.a >= 0) finalHits[fin.a]++
-    if (fin.b >= 0 && fin.b !== fin.a) finalHits[fin.b]++
+    creditRound(fin.a, finalHits, finalSeen)
+    creditRound(fin.b, finalHits, finalSeen)
     if (fin.winner >= 0) cupHits[fin.winner]++
     return
   }
@@ -846,13 +937,13 @@ function simulateLiveBracketOnce(
     const qfD = playSeries("qf-d", order[2], order[5], plan.qfWinsNeeded)
     const sfA = playSeries("sf-a", order[0], qfB.winner, plan.semiWinsNeeded)
     const sfB = playSeries("sf-b", order[1], qfD.winner, plan.semiWinsNeeded)
-    if (sfA.a >= 0) semiHits[sfA.a]++
-    if (sfA.b >= 0 && sfA.b !== sfA.a) semiHits[sfA.b]++
-    if (sfB.a >= 0) semiHits[sfB.a]++
-    if (sfB.b >= 0 && sfB.b !== sfB.a) semiHits[sfB.b]++
+    creditRound(sfA.a, semiHits, semiSeen)
+    creditRound(sfA.b, semiHits, semiSeen)
+    creditRound(sfB.a, semiHits, semiSeen)
+    creditRound(sfB.b, semiHits, semiSeen)
     const fin = playSeries("final", sfA.winner, sfB.winner, plan.finalWinsNeeded)
-    if (fin.a >= 0) finalHits[fin.a]++
-    if (fin.b >= 0 && fin.b !== fin.a) finalHits[fin.b]++
+    creditRound(fin.a, finalHits, finalSeen)
+    creditRound(fin.b, finalHits, finalSeen)
     if (fin.winner >= 0) cupHits[fin.winner]++
     return
   }
@@ -863,13 +954,13 @@ function simulateLiveBracketOnce(
     const qfD = playSeries("qf-d", order[2], pi.winner, plan.qfWinsNeeded)
     const sfA = playSeries("sf-a", order[0], qfB.winner, plan.semiWinsNeeded)
     const sfB = playSeries("sf-b", order[1], qfD.winner, plan.semiWinsNeeded)
-    if (sfA.a >= 0) semiHits[sfA.a]++
-    if (sfA.b >= 0 && sfA.b !== sfA.a) semiHits[sfA.b]++
-    if (sfB.a >= 0) semiHits[sfB.a]++
-    if (sfB.b >= 0 && sfB.b !== sfB.a) semiHits[sfB.b]++
+    creditRound(sfA.a, semiHits, semiSeen)
+    creditRound(sfA.b, semiHits, semiSeen)
+    creditRound(sfB.a, semiHits, semiSeen)
+    creditRound(sfB.b, semiHits, semiSeen)
     const fin = playSeries("final", sfA.winner, sfB.winner, plan.finalWinsNeeded)
-    if (fin.a >= 0) finalHits[fin.a]++
-    if (fin.b >= 0 && fin.b !== fin.a) finalHits[fin.b]++
+    creditRound(fin.a, finalHits, finalSeen)
+    creditRound(fin.b, finalHits, finalSeen)
     if (fin.winner >= 0) cupHits[fin.winner]++
     return
   }
@@ -880,13 +971,13 @@ function simulateLiveBracketOnce(
   const qfD = playSeries("qf-d", order[2], order[5], plan.qfWinsNeeded)
   const sfA = playSeries("sf-a", qfA.winner, qfB.winner, plan.semiWinsNeeded)
   const sfB = playSeries("sf-b", qfC.winner, qfD.winner, plan.semiWinsNeeded)
-  if (sfA.a >= 0) semiHits[sfA.a]++
-  if (sfA.b >= 0 && sfA.b !== sfA.a) semiHits[sfA.b]++
-  if (sfB.a >= 0) semiHits[sfB.a]++
-  if (sfB.b >= 0 && sfB.b !== sfB.a) semiHits[sfB.b]++
+  creditRound(sfA.a, semiHits, semiSeen)
+  creditRound(sfA.b, semiHits, semiSeen)
+  creditRound(sfB.a, semiHits, semiSeen)
+  creditRound(sfB.b, semiHits, semiSeen)
   const fin = playSeries("final", sfA.winner, sfB.winner, plan.finalWinsNeeded)
-  if (fin.a >= 0) finalHits[fin.a]++
-  if (fin.b >= 0 && fin.b !== fin.a) finalHits[fin.b]++
+  creditRound(fin.a, finalHits, finalSeen)
+  creditRound(fin.b, finalHits, finalSeen)
   if (fin.winner >= 0) cupHits[fin.winner]++
 }
 
@@ -2369,14 +2460,21 @@ function runCoreSimulation(opts: {
             : new Map<string, ParsedBracketSeries>()
         const useLiveSeries = seriesMap.size > 0
         const bracketRand = createPrng((seed ^ 0x9e3779b9) >>> 0)
+        const playoffHits = new Int32Array(T)
+        const playoffSeen = new Int32Array(T)
         const semiHits = new Int32Array(T)
+        const semiSeen = new Int32Array(T)
         const finalHits = new Int32Array(T)
+        const finalSeen = new Int32Array(T)
         const cupHits = new Int32Array(T)
         const realizedOrder = new Int16Array(T)
         const iterTheta = new Float64Array(T)
 
         for (let iter = 0; iter < iterations; iter++) {
           realizeLockedSeedOrder(fwdOrder, blockStartByIdx, blockEndByIdx, bracketRand, realizedOrder)
+          if (useLiveSeries) {
+            reconcileOrderWithLiveSeries(realizedOrder, spots, seriesMap)
+          }
           if (sampleStrengths) {
             for (let i = 0; i < T; i++) {
               const s = simStrengths[i]
@@ -2393,8 +2491,13 @@ function runCoreSimulation(opts: {
               seriesMap,
               activeStrength,
               bracketRand,
+              playoffHits,
+              playoffSeen,
               semiHits,
+              semiSeen,
               finalHits,
+              finalSeen,
+              iter + 1,
               cupHits
             )
           } else {
@@ -2422,13 +2525,15 @@ function runCoreSimulation(opts: {
           const rp: Partial<Record<PlayoffRoundKey, number>> = {
             makePlayoffs: format.allTeamsQualify
               ? 100
-              : round3(
-                  ((blockStartByIdx[i] < spots
-                    ? Math.min(blockEndByIdx[i], spots - 1) - blockStartByIdx[i] + 1
-                    : 0) /
-                    (blockEndByIdx[i] - blockStartByIdx[i] + 1)) *
-                    100
-                ),
+              : useLiveSeries
+                ? round3((playoffHits[i] / iterations) * 100)
+                : round3(
+                    ((blockStartByIdx[i] < spots
+                      ? Math.min(blockEndByIdx[i], spots - 1) - blockStartByIdx[i] + 1
+                      : 0) /
+                      (blockEndByIdx[i] - blockStartByIdx[i] + 1)) *
+                      100
+                  ),
           }
           if (hasSemisRound) rp.makeSemis = round3((semiHits[i] / iterations) * 100)
           if (hasFinalsRound) rp.makeFinals = round3((finalHits[i] / iterations) * 100)

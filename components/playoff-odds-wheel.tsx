@@ -1,7 +1,7 @@
 "use client"
 
-import { useMemo, useRef } from "react"
-import { ArrowRight } from "lucide-react"
+import { useEffect, useMemo, useRef, useState } from "react"
+import { ArrowRight, ChevronRight, Download, X } from "lucide-react"
 import { TeamLogo } from "@/components/team-logo"
 import { resolveTeamColor } from "@/lib/chart-colors"
 import { getTeamLogoUrl } from "@/lib/team-logos"
@@ -18,7 +18,7 @@ import {
   resolveLogoAngles,
 } from "@/lib/playoff-wheel-geometry"
 import { cn } from "@/lib/utils"
-import type { PlayoffOddsSnapshot, TeamOddsRow } from "@/lib/playoff-odds-types"
+import type { PlayoffOddsSnapshot, PlayoffRoundKey, TeamOddsRow } from "@/lib/playoff-odds-types"
 
 const VIEWBOX_SIZE = 720
 const CX = VIEWBOX_SIZE / 2
@@ -28,6 +28,99 @@ const R_OUTER = 250
 const RING_GAP = 2.5
 const R_LOGO = 304
 const LOGO_RADIUS = 23
+
+const SVG_EXPORT_TOKEN_HEX: Record<string, string> = {
+  "var(--card)": "#ffffff",
+  "var(--border)": "#e2e5ea",
+  "var(--foreground)": "#0f172a",
+  "var(--muted-foreground)": "#475569",
+}
+
+function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onloadend = () => {
+      if (typeof reader.result === "string") resolve(reader.result)
+      else reject(new Error("Failed to read blob as data URL"))
+    }
+    reader.onerror = () => reject(reader.error ?? new Error("FileReader error"))
+    reader.readAsDataURL(blob)
+  })
+}
+
+async function serializeStandaloneWheelSvg(svgEl: SVGSVGElement): Promise<string> {
+  const clone = svgEl.cloneNode(true) as SVGSVGElement
+  clone.setAttribute("xmlns", "http://www.w3.org/2000/svg")
+  clone.setAttribute("width", String(VIEWBOX_SIZE))
+  clone.setAttribute("height", String(VIEWBOX_SIZE))
+  clone.setAttribute("viewBox", `0 0 ${VIEWBOX_SIZE} ${VIEWBOX_SIZE}`)
+  clone.removeAttribute("class")
+  clone.setAttribute(
+    "style",
+    "font-family: Inter, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;"
+  )
+
+  // Replace CSS custom property references with sRGB hex so standalone SVG viewers render cleanly
+  for (const el of clone.querySelectorAll("*")) {
+    for (const attr of ["fill", "stroke"] as const) {
+      const val = el.getAttribute(attr)
+      if (val && val in SVG_EXPORT_TOKEN_HEX) {
+        el.setAttribute(attr, SVG_EXPORT_TOKEN_HEX[val])
+      }
+    }
+    const opacity = el.getAttribute("opacity")
+    if (opacity !== null && Number(opacity) < 1) {
+      el.setAttribute("opacity", "1")
+    }
+    el.removeAttribute("tabindex")
+  }
+
+  // Inline external logo assets as data URIs so the downloaded SVG works offline
+  const imageEls = Array.from(clone.querySelectorAll("image"))
+  const fetchCache = new Map<string, Promise<string | null>>()
+  const fetchAsDataUrl = (url: string): Promise<string | null> => {
+    const existing = fetchCache.get(url)
+    if (existing) return existing
+    const pending = fetch(url)
+      .then((res) => (res.ok ? res.blob() : null))
+      .then((blob) => (blob ? blobToDataUrl(blob) : null))
+      .catch(() => null)
+    fetchCache.set(url, pending)
+    return pending
+  }
+
+  await Promise.all(
+    imageEls.map(async (img) => {
+      const href = img.getAttribute("href") ?? img.getAttribute("xlink:href")
+      if (!href || href.startsWith("data:")) return
+      const dataUrl = await fetchAsDataUrl(href)
+      if (dataUrl) {
+        img.setAttribute("href", dataUrl)
+        img.removeAttribute("xlink:href")
+      }
+    })
+  )
+
+  const svgNs = "http://www.w3.org/2000/svg"
+  const defs = document.createElementNS(svgNs, "defs")
+  const styleEl = document.createElementNS(svgNs, "style")
+  styleEl.textContent =
+    ".team-logo-artwork{filter:drop-shadow(-1px 0 0 #ffffff) drop-shadow(1px 0 0 #ffffff) drop-shadow(0 -1px 0 #ffffff) drop-shadow(0 1px 0 #ffffff);}.tabular-nums{font-variant-numeric:tabular-nums;}"
+  defs.appendChild(styleEl)
+
+  const bgRect = document.createElementNS(svgNs, "rect")
+  bgRect.setAttribute("x", "0")
+  bgRect.setAttribute("y", "0")
+  bgRect.setAttribute("width", String(VIEWBOX_SIZE))
+  bgRect.setAttribute("height", String(VIEWBOX_SIZE))
+  bgRect.setAttribute("fill", "#ffffff")
+
+  clone.insertBefore(bgRect, clone.firstChild)
+  clone.insertBefore(defs, clone.firstChild)
+
+  const serialized = new XMLSerializer().serializeToString(clone)
+  return `<?xml version="1.0" encoding="UTF-8"?>\n${serialized}`
+}
 
 function estimatePillWidth(label: string): number {
   return Math.max(58, Math.round(label.length * 6.4 + 18))
@@ -54,6 +147,30 @@ function getTeamInitials(name: string): string {
   return `${parts[0][0]}${parts[1][0]}`.toUpperCase()
 }
 
+function formatSliceCallout(
+  teamName: string,
+  roundKey: PlayoffRoundKey,
+  pct: number,
+  seasonType: "fall" | "summer",
+  isCompletedChampion: boolean
+): { prefix: string; value: string } {
+  const value = formatRoundPct(pct)
+  const cupName = seasonType === "summer" ? "Summer Cup" : "BASH Cup"
+  if (isCompletedChampion && roundKey === "winCup") {
+    return { prefix: `${teamName} won the ${cupName}:`, value: "100%" }
+  }
+  switch (roundKey) {
+    case "makePlayoffs":
+      return { prefix: `Odds ${teamName} make playoffs:`, value }
+    case "makeSemis":
+      return { prefix: `Odds ${teamName} make semis:`, value }
+    case "makeFinals":
+      return { prefix: `Odds ${teamName} make finals:`, value }
+    case "winCup":
+      return { prefix: `Odds ${teamName} win ${cupName}:`, value }
+  }
+}
+
 export function PlayoffOddsWheel({
   snapshot,
   highlightedSlug,
@@ -69,7 +186,13 @@ export function PlayoffOddsWheel({
   baselineTeamOrder?: string[]
   isWhatIfActive: boolean
 }) {
+  const svgRef = useRef<SVGSVGElement | null>(null)
   const lastPointerType = useRef<string | null>(null)
+  const [isExportingSvg, setIsExportingSvg] = useState(false)
+  const [activeSliceKey, setActiveSliceKey] = useState<{
+    roundKey: PlayoffRoundKey
+    slug: string
+  } | null>(null)
 
   const rounds = useMemo(() => snapshot.playoffRounds ?? [], [snapshot.playoffRounds])
   const orderedTeams = useMemo(
@@ -105,8 +228,10 @@ export function PlayoffOddsWheel({
             midDeg: number
             path: string
             fill: string
+            baseHex: string
             textColor: "#111827" | "#ffffff"
             stroke: string | null
+            anchor: { x: number; y: number }
             labelPos: { x: number; y: number; text: string } | null
           }>,
         }
@@ -121,6 +246,7 @@ export function PlayoffOddsWheel({
         const startDeg = cursorDeg
         const endDeg = cursorDeg + sweep
         cursorDeg = endDeg
+        const midDeg = (startDeg + endDeg) / 2
         const baseHex = resolveTeamColor(team.slug, snapshot.teamColors)
         const colors = getRingSliceColors(baseHex, ringIdx, rounds.length)
         const path = annularSectorPath(CX, CY, band.innerR, band.outerR, startDeg, endDeg)
@@ -131,15 +257,20 @@ export function PlayoffOddsWheel({
               text: formatWheelSlicePct(pct, placement.spanDeg),
             }
           : null
+        const anchor = labelPos
+          ? { x: labelPos.x, y: labelPos.y }
+          : polarToCartesian(CX, CY, band.midR, midDeg)
 
         slices.push({
           team,
           pct,
           startDeg,
           endDeg,
-          midDeg: (startDeg + endDeg) / 2,
+          midDeg,
           path,
+          baseHex,
           ...colors,
+          anchor,
           labelPos,
         })
       }
@@ -184,6 +315,38 @@ export function PlayoffOddsWheel({
     })
   }, [ringLayouts, orderedTeams, snapshot.seasonId, snapshot.teamColors])
 
+  const activeSlice = useMemo(() => {
+    if (!activeSliceKey || highlightedSlug !== activeSliceKey.slug) return null
+    const ring = ringLayouts.find((rl) => rl.round.key === activeSliceKey.roundKey)
+    const slice = ring?.slices.find((s) => s.team.slug === activeSliceKey.slug)
+    if (!ring || !slice) return null
+    return { round: ring.round, slice }
+  }, [activeSliceKey, highlightedSlug, ringLayouts])
+
+  // Clear stale slice callout state when highlight changes externally (e.g. PlayoffOddsTable hover)
+  // so hovering back onto the previous team from the table never resurrects an old slice tooltip.
+  useEffect(() => {
+    if (activeSliceKey && highlightedSlug !== activeSliceKey.slug) {
+      setActiveSliceKey(null)
+    }
+  }, [activeSliceKey, highlightedSlug])
+
+  // Global document keydown: WCAG 1.4.13 Escape dismissal even when mouse-hovering with focus
+  // outside the wheel section, plus Tab cleanup so a canceled touch never blocks keyboard focus.
+  const hasActiveWheelState = highlightedSlug !== null || activeSliceKey !== null
+  useEffect(() => {
+    const onDocumentKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Tab") {
+        lastPointerType.current = null
+      } else if (e.key === "Escape" && hasActiveWheelState) {
+        setActiveSliceKey(null)
+        onHighlight(null)
+      }
+    }
+    document.addEventListener("keydown", onDocumentKeyDown)
+    return () => document.removeEventListener("keydown", onDocumentKeyDown)
+  }, [hasActiveWheelState, onHighlight])
+
   if (!hasWheelData) {
     return (
       <section aria-label="Championship probability wheel">
@@ -204,16 +367,49 @@ export function PlayoffOddsWheel({
     snapshot.gamesRemaining === 0
 
   const handleTeamPointerEnter = (slug: string, pointerType: string) => {
-    if (pointerType === "mouse") onHighlight(slug)
+    if (pointerType === "mouse") {
+      setActiveSliceKey(null)
+      onHighlight(slug)
+    }
+  }
+
+  const handleSlicePointerEnter = (roundKey: PlayoffRoundKey, slug: string, pointerType: string) => {
+    if (pointerType === "mouse") {
+      onHighlight(slug)
+      setActiveSliceKey({ roundKey, slug })
+    }
   }
 
   const handleTeamPointerLeave = (pointerType: string) => {
-    if (pointerType === "mouse") onHighlight(null)
+    if (pointerType === "mouse") {
+      setActiveSliceKey(null)
+      onHighlight(null)
+    }
   }
 
   const handleTeamActivate = (slug: string) => {
+    setActiveSliceKey(null)
     if (lastPointerType.current === "touch") {
       onHighlight(highlightedSlug === slug ? null : slug)
+    } else {
+      onSelectTeam(slug)
+    }
+    lastPointerType.current = null
+  }
+
+  const handleSliceActivate = (roundKey: PlayoffRoundKey, slug: string) => {
+    if (lastPointerType.current === "touch") {
+      const isSameSlice =
+        activeSliceKey?.roundKey === roundKey &&
+        activeSliceKey?.slug === slug &&
+        highlightedSlug === slug
+      if (isSameSlice) {
+        setActiveSliceKey(null)
+        onHighlight(null)
+      } else {
+        setActiveSliceKey({ roundKey, slug })
+        onHighlight(slug)
+      }
     } else {
       onSelectTeam(slug)
     }
@@ -231,29 +427,59 @@ export function PlayoffOddsWheel({
     centerTeam && centerRawLogo ? getOptimizedLogoUrl(centerRawLogo, 48) : null
   const centerBadgeColor = centerTeam ? getTeamLogoColor(centerTeam.slug) : null
 
+  const handleDownloadSvg = async () => {
+    const svgEl = svgRef.current
+    if (!svgEl || isExportingSvg) return
+    setIsExportingSvg(true)
+    try {
+      const svgText = await serializeStandaloneWheelSvg(svgEl)
+      const blob = new Blob([svgText], { type: "image/svg+xml;charset=utf-8" })
+      const url = URL.createObjectURL(blob)
+      const safeSeason =
+        snapshot.seasonId.replace(/[^a-z0-9_-]+/gi, "-").replace(/^-|-$/g, "") || "season"
+      const link = document.createElement("a")
+      link.href = url
+      link.download = `bash-championship-wheel-${safeSeason}.svg`
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+    } finally {
+      setIsExportingSvg(false)
+    }
+  }
+
   return (
     <section
       aria-label="Championship probability wheel"
       className="space-y-3"
-      onKeyDown={(e) => {
-        if (e.key === "Escape" && highlightedSlug !== null) {
-          onHighlight(null)
-        }
-      }}
     >
       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground/80">
-        <p>
-          <span className="sm:hidden">Tap any slice or logo for round-by-round odds.</span>
-          <span className="hidden sm:inline">
-            Hover any slice or logo to trace a team across every round; click to open its full breakdown.
-          </span>
-          {isWhatIfActive && " Reflects active What-If scenario."}
-        </p>
-        {snapshot.format.allTeamsQualify && (
-          <p className="text-[11px] text-muted-foreground">
-            Summer Rule 219: everyone makes playoffs (100% outer ring) — inner rings show the bracket race.
+        <div className="space-y-0.5">
+          <p>
+            <span className="sm:hidden">Tap any slice or logo for round-by-round odds.</span>
+            <span className="hidden sm:inline">
+              Hover any slice or logo to trace a team across every round; click to open its full breakdown.
+            </span>
+            {isWhatIfActive && " Reflects active What-If scenario."}
           </p>
-        )}
+          {snapshot.format.allTeamsQualify && (
+            <p className="text-[11px] text-muted-foreground">
+              Summer Rule 219: everyone makes playoffs (100% outer ring) — inner rings show the bracket race.
+            </p>
+          )}
+        </div>
+        <button
+          type="button"
+          onClick={handleDownloadSvg}
+          disabled={isExportingSvg}
+          title="Download Championship Wheel as SVG"
+          aria-label="Download Championship Wheel SVG"
+          className="ml-auto inline-flex shrink-0 cursor-pointer items-center gap-1 rounded border border-border/50 bg-card px-1.5 py-0.5 text-[10px] font-medium leading-none text-muted-foreground/80 transition-colors hover:bg-muted/60 hover:text-foreground disabled:cursor-wait disabled:opacity-50"
+        >
+          <Download className="h-2.5 w-2.5" aria-hidden="true" />
+          <span>SVG</span>
+        </button>
       </div>
 
       <div className="rounded-lg border border-border/60 bg-card p-3 sm:p-4">
@@ -261,14 +487,22 @@ export function PlayoffOddsWheel({
           className="grid items-center gap-4 lg:grid-cols-[minmax(0,1fr)_280px] lg:items-start"
           onPointerLeave={(e) => handleTeamPointerLeave(e.pointerType)}
         >
-          {/* Concentric SVG Wheel */}
+          {/* Concentric SVG Wheel + Floating Slice Odds Callout */}
           <div className="flex items-center justify-center">
-            <svg
-              viewBox={`0 0 ${VIEWBOX_SIZE} ${VIEWBOX_SIZE}`}
-              role="img"
-              aria-label={`${snapshot.seasonName} championship probability wheel`}
-              className="h-auto w-full max-w-[540px] select-none overflow-visible"
-            >
+            <div className="relative w-full max-w-[540px]">
+              <svg
+                ref={svgRef}
+                viewBox={`0 0 ${VIEWBOX_SIZE} ${VIEWBOX_SIZE}`}
+                role="group"
+                aria-label={`${snapshot.seasonName} championship probability wheel`}
+                className="block h-auto w-full select-none overflow-visible"
+                onPointerCancel={() => {
+                  lastPointerType.current = null
+                }}
+                onPointerLeave={(e) => {
+                  if (e.pointerType === "mouse") setActiveSliceKey(null)
+                }}
+              >
               {/* Perimeter leader ticks */}
               <g aria-hidden="true">
                 {outerLogos.map(({ team, edgePt, elbowPt, tickEnd, color }) => {
@@ -301,15 +535,20 @@ export function PlayoffOddsWheel({
                         tabIndex={0}
                         aria-label={`${slice.team.name} — ${round.label}: ${formatRoundPct(slice.pct)}`}
                         data-wheel-slice={`${round.key}:${slice.team.slug}`}
-                        className="cursor-pointer focus:outline-none"
+                        className="cursor-pointer focus:outline-none [&:focus-visible>path]:stroke-foreground [&:focus-visible>path]:stroke-2"
                         onPointerDown={(e) => {
                           lastPointerType.current = e.pointerType
                         }}
-                        onPointerEnter={(e) => handleTeamPointerEnter(slice.team.slug, e.pointerType)}
+                        onPointerEnter={(e) =>
+                          handleSlicePointerEnter(round.key, slice.team.slug, e.pointerType)
+                        }
                         onFocus={() => {
-                          if (lastPointerType.current !== "touch") onHighlight(slice.team.slug)
+                          if (lastPointerType.current !== "touch") {
+                            onHighlight(slice.team.slug)
+                            setActiveSliceKey({ roundKey: round.key, slug: slice.team.slug })
+                          }
                         }}
-                        onClick={() => handleTeamActivate(slice.team.slug)}
+                        onClick={() => handleSliceActivate(round.key, slice.team.slug)}
                         onKeyDown={(e) => {
                           if (e.key === "Enter" || e.key === " ") {
                             e.preventDefault()
@@ -321,8 +560,8 @@ export function PlayoffOddsWheel({
                           d={slice.path}
                           fill={slice.fill}
                           fillRule="evenodd"
-                          stroke={active ? "var(--foreground)" : (slice.stroke ?? "var(--card)")}
-                          strokeWidth={active ? 2 : slice.stroke ? 1 : 0.75}
+                          stroke={slice.stroke ?? "var(--card)"}
+                          strokeWidth={slice.stroke ? 1 : 0.75}
                           opacity={dimmed ? 0.28 : 1}
                           className="transition-opacity duration-150 motion-reduce:transition-none"
                         />
@@ -498,14 +737,17 @@ export function PlayoffOddsWheel({
                       role="button"
                       tabIndex={0}
                       aria-label={buildTeamAriaLabel(team)}
-                      className="cursor-pointer focus:outline-none"
+                      className="cursor-pointer focus:outline-none [&:focus-visible>circle:first-of-type]:stroke-foreground [&:focus-visible>circle:first-of-type]:stroke-[2.5]"
                       opacity={dimmed ? 0.35 : 1}
                       onPointerDown={(e) => {
                         lastPointerType.current = e.pointerType
                       }}
                       onPointerEnter={(e) => handleTeamPointerEnter(team.slug, e.pointerType)}
                       onFocus={() => {
-                        if (lastPointerType.current !== "touch") onHighlight(team.slug)
+                        if (lastPointerType.current !== "touch") {
+                          setActiveSliceKey(null)
+                          onHighlight(team.slug)
+                        }
                       }}
                       onClick={() => handleTeamActivate(team.slug)}
                       onKeyDown={(e) => {
@@ -520,8 +762,8 @@ export function PlayoffOddsWheel({
                         cy={logoCenter.y}
                         r={LOGO_RADIUS}
                         fill={showImg ? badgeColor : "var(--card)"}
-                        stroke={active ? "var(--foreground)" : "rgba(15, 23, 42, 0.16)"}
-                        strokeWidth={active ? 2.5 : 1.25}
+                        stroke="rgba(15, 23, 42, 0.16)"
+                        strokeWidth={1.25}
                       />
                       {showImg ? (
                         <>
@@ -555,7 +797,59 @@ export function PlayoffOddsWheel({
                   )
                 })}
               </g>
-            </svg>
+              </svg>
+
+              {/* Floating Slice Hover/Focus Callout (MoneyPuck-style, flips below near 12 o'clock) */}
+              {activeSlice && (() => {
+                const { round, slice } = activeSlice
+                const anchorXPct = (slice.anchor.x / VIEWBOX_SIZE) * 100
+                const anchorYPct = (slice.anchor.y / VIEWBOX_SIZE) * 100
+                const flipBelow = slice.anchor.y < 145
+                const alignPct = anchorXPct < 28 ? 22 : anchorXPct > 72 ? 78 : 50
+                const borderHex =
+                  slice.baseHex.toLowerCase() === "#f9fafb" ? "#64748b" : slice.fill
+                const isCompChamp =
+                  isCompletedResult && snapshot.championSlug === slice.team.slug
+                const callout = formatSliceCallout(
+                  slice.team.name,
+                  round.key,
+                  slice.pct,
+                  snapshot.seasonType,
+                  isCompChamp
+                )
+
+                return (
+                  <div
+                    aria-hidden="true"
+                    data-wheel-slice-tooltip={`${round.key}:${slice.team.slug}`}
+                    className="pointer-events-none absolute z-20 w-max max-w-[230px] rounded-md border-2 bg-card/95 px-2.5 py-1.5 text-center text-xs leading-snug text-foreground shadow-md backdrop-blur-[2px]"
+                    style={{
+                      left: `${anchorXPct}%`,
+                      top: `${anchorYPct}%`,
+                      borderColor: borderHex,
+                      transform: flipBelow
+                        ? `translate(${-alignPct}%, 12px)`
+                        : `translate(${-alignPct}%, calc(-100% - 12px))`,
+                    }}
+                  >
+                    <span className="font-medium text-foreground">{callout.prefix}</span>{" "}
+                    <span className="font-bold tabular-nums text-foreground">{callout.value}</span>
+                    <span
+                      className={cn(
+                        "absolute h-2.5 w-2.5 -translate-x-1/2 rotate-45 bg-card",
+                        flipBelow
+                          ? "-top-[6px] border-l-2 border-t-2"
+                          : "-bottom-[6px] border-b-2 border-r-2"
+                      )}
+                      style={{
+                        left: `${alignPct}%`,
+                        borderColor: borderHex,
+                      }}
+                    />
+                  </div>
+                )
+              })()}
+            </div>
           </div>
 
           {/* Desktop Right-Hand Panel: Focused Round Breakdown + Always-Mounted Ranked List */}
@@ -632,7 +926,10 @@ export function PlayoffOddsWheel({
                       <button
                         type="button"
                         onPointerEnter={(e) => handleTeamPointerEnter(team.slug, e.pointerType)}
-                        onFocus={() => onHighlight(team.slug)}
+                        onFocus={() => {
+                          setActiveSliceKey(null)
+                          onHighlight(team.slug)
+                        }}
                         onClick={() => onSelectTeam(team.slug)}
                         className={cn(
                           "flex w-full cursor-pointer items-center justify-between gap-2 rounded px-1.5 py-1.5 text-left text-xs transition-colors hover:bg-muted/60",
@@ -677,31 +974,63 @@ export function PlayoffOddsWheel({
                 </div>
                 <button
                   type="button"
-                  onClick={() => onSelectTeam(focusedTeam.slug)}
-                  className="inline-flex shrink-0 cursor-pointer items-center gap-1 text-[11px] font-medium text-primary hover:underline"
+                  aria-label={`Clear ${focusedTeam.name} selection`}
+                  onClick={() => {
+                    setActiveSliceKey(null)
+                    onHighlight(null)
+                  }}
+                  className="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
                 >
-                  View team
-                  <ArrowRight className="h-3 w-3" aria-hidden="true" />
+                  <X className="h-3.5 w-3.5" aria-hidden="true" />
                 </button>
               </div>
-              <dl className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                {rounds.map((round) => (
-                  <div
-                    key={round.key}
-                    className="rounded border border-border/50 bg-card px-2 py-1 text-center"
-                  >
-                    <dt className="text-[10px] text-muted-foreground">{round.shortLabel}</dt>
-                    <dd className="text-xs font-semibold tabular-nums text-foreground">
-                      {formatRoundPct(focusedTeam.roundPcts?.[round.key] ?? 0)}
-                    </dd>
-                  </div>
-                ))}
-              </dl>
+              <ol
+                aria-label={`${focusedTeam.name} playoff path`}
+                className="flex items-stretch gap-0.5 sm:gap-1.5"
+              >
+                {rounds.map((round, rIdx) => {
+                  const pct = focusedTeam.roundPcts?.[round.key] ?? 0
+                  const baseHex = resolveTeamColor(focusedTeam.slug, snapshot.teamColors)
+                  const { fill } = getRingSliceColors(baseHex, rIdx, rounds.length)
+                  const barColor = baseHex.toLowerCase() === "#f9fafb" ? "#94a3b8" : fill
+                  const stageLabel = round.key === "winCup" ? "Cup" : round.shortLabel
+                  return (
+                    <li
+                      key={round.key}
+                      className="flex min-w-0 flex-1 items-center gap-0.5 sm:gap-1.5"
+                    >
+                      <div className="flex min-w-0 flex-1 flex-col items-center gap-1 rounded border border-border/50 bg-card px-1 py-1.5 text-center sm:px-2">
+                        <span className="max-w-full truncate text-[10px] font-medium leading-none text-muted-foreground">
+                          {stageLabel}
+                        </span>
+                        <span className="text-[11px] font-semibold leading-none tabular-nums text-foreground sm:text-xs">
+                          {formatRoundPct(pct)}
+                        </span>
+                        <div className="mt-0.5 h-1 w-full overflow-hidden rounded-full bg-muted">
+                          <div
+                            className="h-full rounded-full"
+                            style={{
+                              width: `${Math.min(100, Math.max(0, pct))}%`,
+                              backgroundColor: barColor,
+                            }}
+                          />
+                        </div>
+                      </div>
+                      {rIdx < rounds.length - 1 && (
+                        <ChevronRight
+                          className="h-3 w-3 shrink-0 text-muted-foreground/50 sm:h-3.5 sm:w-3.5"
+                          aria-hidden="true"
+                        />
+                      )}
+                    </li>
+                  )
+                })}
+              </ol>
             </div>
           ) : null}
 
           <ul
-            className="flex flex-nowrap items-center justify-between gap-1 overflow-x-auto sm:flex-wrap sm:justify-start sm:gap-1.5"
+            className="flex flex-nowrap items-center justify-between gap-1 overflow-x-auto sm:justify-center sm:gap-3"
             aria-label="Championship wheel team selector"
           >
             {rankedByCup.map((team) => {
@@ -712,27 +1041,21 @@ export function PlayoffOddsWheel({
                 <li key={team.slug} className="shrink-0">
                   <button
                     type="button"
+                    title={team.name}
                     aria-pressed={active}
                     aria-label={`Inspect ${team.name} round odds`}
-                    onClick={() => onHighlight(active ? null : team.slug)}
+                    onClick={() => {
+                      setActiveSliceKey(null)
+                      onHighlight(active ? null : team.slug)
+                    }}
                     className={cn(
-                      "inline-flex cursor-pointer items-center gap-1.5 rounded-full p-1.5 text-[11px] transition-opacity sm:rounded-md sm:border sm:px-2 sm:py-1",
-                      active
-                        ? "bg-muted sm:border-foreground/40 sm:bg-card sm:text-foreground"
-                        : "sm:border-border/60 sm:bg-card/60 sm:text-muted-foreground",
+                      "inline-flex cursor-pointer items-center justify-center rounded-full p-1.5 transition-opacity hover:bg-muted/60",
+                      active && "bg-muted",
                       dimmed && "opacity-45"
                     )}
                     style={active ? { boxShadow: `inset 0 0 0 2px ${teamColor}` } : undefined}
                   >
                     <TeamLogo slug={team.slug} name={team.name} size={24} seasonId={snapshot.seasonId} />
-                    <span className="hidden sm:inline font-medium text-foreground">{team.name}</span>
-                    <span className="hidden sm:inline tabular-nums text-muted-foreground">
-                      {snapshot.championSlug === team.slug
-                        ? "Won"
-                        : (team.winCupPct ?? 0) > 0
-                          ? formatRoundPct(team.winCupPct ?? 0)
-                          : "—"}
-                    </span>
                   </button>
                 </li>
               )

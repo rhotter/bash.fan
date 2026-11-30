@@ -75,9 +75,9 @@ export function PlayoffOddsFilterBar({
 
   return (
     <div className="space-y-1.5">
-      <div className="flex flex-wrap items-end gap-2 rounded-lg border border-border/10 bg-card/45 p-3 sm:justify-between sm:gap-3">
+      <div className="flex items-end gap-2 rounded-lg border border-border/10 bg-card/45 p-3 sm:justify-between sm:gap-3">
         {/* Mobile: Teams select */}
-        <div className="flex min-w-[140px] flex-1 flex-col gap-1.5 sm:hidden">
+        <div className="flex min-w-0 flex-1 flex-col gap-1.5 sm:hidden">
           <span className={LABEL_CLASS}>Teams</span>
           {teamSelect(
             "w-full min-h-[36px] cursor-pointer appearance-none rounded-md border border-border/40 bg-card bg-[length:10px] bg-[right_8px_center] bg-no-repeat px-2 py-1.5 pr-6 text-[11px] font-semibold text-foreground"
@@ -117,7 +117,7 @@ export function PlayoffOddsFilterBar({
         </div>
 
         {/* Stats Model */}
-        <div className="flex w-[176px] shrink-0 flex-col gap-1.5">
+        <div className="flex min-w-0 flex-[1.15] flex-col gap-1.5 sm:w-[176px] sm:flex-none sm:shrink-0">
           <label htmlFor="playoff-odds-stats-model" className={LABEL_CLASS}>
             Stats Model
           </label>
