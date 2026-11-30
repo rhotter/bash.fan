@@ -3,6 +3,7 @@ import { sql } from "drizzle-orm"
 import { getCurrentSeason, getSeasonById } from "@/lib/seasons"
 import { computePlayoffOdds, DEFAULT_ITERATIONS } from "@/lib/playoff-odds"
 import type {
+  PlayoffBracketGame,
   PlayoffOddsMode,
   PlayoffOddsSnapshot,
   PlayoffSimGame,
@@ -27,6 +28,9 @@ interface RawScheduleRow {
   is_forfeit: boolean
   is_playoff: boolean
   game_type: string | null
+  bracket_round?: string | null
+  series_id?: string | null
+  series_game_number?: number | null
 }
 
 /**
@@ -60,7 +64,10 @@ export async function fetchPlayoffOdds(
       g.has_shootout,
       g.is_forfeit,
       g.is_playoff,
-      g.game_type
+      g.game_type,
+      g.bracket_round,
+      g.series_id,
+      g.series_game_number
     FROM games g
     LEFT JOIN teams ht ON g.home_team = ht.slug
     LEFT JOIN teams awt ON g.away_team = awt.slug
@@ -145,13 +152,34 @@ export async function fetchPlayoffOdds(
   }
 
   const regularGames: PlayoffSimGame[] = []
+  const playoffGames: PlayoffBracketGame[] = []
   const actualPlayoffTeams = new Set<string>()
+  const isSeedPlaceholder = (slug: string | null | undefined) =>
+    Boolean(slug && slug.trim().toLowerCase().startsWith("seed-"))
 
   for (const r of rows) {
     if (r.is_playoff) {
       if (r.status === "final") {
         if (!isLegacyTeamSlug(r.away_slug)) actualPlayoffTeams.add(r.away_slug)
         if (!isLegacyTeamSlug(r.home_slug)) actualPlayoffTeams.add(r.home_slug)
+      }
+      // Retain "tbd" scheduled bracket rows for series-length inference while skipping legacy seed-* placeholders
+      if (!isSeedPlaceholder(r.away_slug) && !isSeedPlaceholder(r.home_slug)) {
+        playoffGames.push({
+          id: r.id,
+          date: r.date,
+          time: r.time || "TBD",
+          awaySlug: r.away_slug,
+          homeSlug: r.home_slug,
+          awayScore: r.status === "final" ? r.away_score : null,
+          homeScore: r.status === "final" ? r.home_score : null,
+          status: r.status === "final" || r.status === "live" ? r.status : "upcoming",
+          gameType: r.game_type ?? null,
+          bracketRound: r.bracket_round ?? null,
+          seriesId: r.series_id ?? null,
+          seriesGameNumber:
+            typeof r.series_game_number === "number" ? r.series_game_number : null,
+        })
       }
       continue
     }
@@ -190,6 +218,7 @@ export async function fetchPlayoffOdds(
     configuredPlayoffTeams: season.playoffTeams,
     actualPlayoffTeamCount: actualPlayoffTeams.size,
     games: regularGames,
+    playoffGames,
     mode,
     iterations: DEFAULT_ITERATIONS,
     includeTimeline: true,

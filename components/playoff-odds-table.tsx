@@ -10,6 +10,7 @@ import { isGoalWeightedMode, type PlayoffOddsSnapshot, type TeamOddsRow } from "
 type SortKey =
   | "playoffPct"
   | "seed1Pct"
+  | "winCupPct"
   | "pts"
   | "avgSeed"
   | "avgAttendance"
@@ -149,6 +150,13 @@ export function PlayoffOddsTable({
           break
         case "seed1Pct":
           diff = (a.seedPcts[0] ?? 0) - (b.seedPcts[0] ?? 0) || b.avgSeed - a.avgSeed || b.currentRank - a.currentRank
+          break
+        case "winCupPct":
+          diff =
+            (a.winCupPct ?? 0) - (b.winCupPct ?? 0) ||
+            a.playoffPct - b.playoffPct ||
+            b.avgSeed - a.avgSeed ||
+            b.currentRank - a.currentRank
           break
         case "pts":
           diff = a.pts - b.pts || a.gd - b.gd
@@ -331,7 +339,7 @@ export function PlayoffOddsTable({
               </th>
               <th
                 scope="colgroup"
-                colSpan={4}
+                colSpan={5}
                 className={cn(
                   "px-2 py-1.5 text-center font-medium",
                   mobileGroup === "details" ? "table-cell sm:hidden" : "hidden"
@@ -341,7 +349,7 @@ export function PlayoffOddsTable({
               </th>
               <th
                 scope="colgroup"
-                colSpan={5}
+                colSpan={6}
                 className={cn(
                   "px-2 py-1.5 text-center font-medium",
                   mobileGroup === "details" ? "hidden sm:table-cell" : "hidden md:table-cell"
@@ -428,6 +436,21 @@ export function PlayoffOddsTable({
                 )
               })}
 
+              <th
+                scope="col"
+                aria-sort={sortKey === "winCupPct" ? (sortDir === "asc" ? "ascending" : "descending") : undefined}
+                className={cn(
+                  "px-2 py-2 text-right font-medium whitespace-nowrap",
+                  mobileGroup === "details" ? "table-cell" : "hidden md:table-cell"
+                )}
+              >
+                {renderSortButton(
+                  "Cup %",
+                  "winCupPct",
+                  "desc",
+                  "Projected probability of winning the championship"
+                )}
+              </th>
               <th
                 scope="col"
                 aria-sort={ariaSortFor("avgSeed")}
@@ -743,7 +766,49 @@ export function PlayoffOddsTable({
                     )
                   })}
 
-                  {/* Summary Columns: Avg Seed, Attendance, Strength, Full Strength, RPI */}
+                  {/* Summary Columns: Cup %, Avg Seed, Attendance, Strength, Full Strength, RPI */}
+                  {(() => {
+                    const isChampion = snapshot.championSlug === row.slug
+                    const hasCupValue = typeof row.winCupPct === "number" && Number.isFinite(row.winCupPct)
+                    const cupPct = hasCupValue ? row.winCupPct! : 0
+                    const cellClass = cn(
+                      "px-2 py-2.5 text-right tabular-nums whitespace-nowrap",
+                      mobileGroup === "details" ? "table-cell" : "hidden md:table-cell"
+                    )
+                    if (isChampion) {
+                      return (
+                        <td className={cellClass}>
+                          <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">
+                            Won
+                          </span>
+                        </td>
+                      )
+                    }
+                    if (!hasCupValue || cupPct <= 0) {
+                      return (
+                        <td className={cn(cellClass, "text-muted-foreground/35")}>
+                          —
+                        </td>
+                      )
+                    }
+                    const cupLabel =
+                      cupPct >= 99.95 ? "100%" : cupPct < 0.1 ? "<0.1%" : `${cupPct.toFixed(1)}%`
+                    return (
+                      <Tooltip delayDuration={100}>
+                        <TooltipTrigger asChild>
+                          <td className={cn(cellClass, "font-semibold text-foreground")}>
+                            {cupLabel}
+                          </td>
+                        </TooltipTrigger>
+                        <TooltipContent sideOffset={4} className="px-2 py-1 text-[11px] tabular-nums">
+                          <span className="font-semibold">{formatSeedTooltipPct(cupPct)}</span>
+                          <span className="ml-1 text-background/70">
+                            ±{monteCarloMargin(cupPct, snapshot.iterations)} · Win Championship
+                          </span>
+                        </TooltipContent>
+                      </Tooltip>
+                    )
+                  })()}
                   <td
                     className={cn(
                       "px-2 py-2.5 text-right tabular-nums whitespace-nowrap",

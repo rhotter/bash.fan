@@ -9,33 +9,49 @@ import { TeamOddsPanel } from "@/components/team-odds-panel"
 import { BigGamesSection } from "@/components/big-games-section"
 import { PlayoffOddsMethodology } from "@/components/playoff-odds-methodology"
 import { PlayoffOddsLeagueCharts } from "@/components/playoff-odds-league-charts"
+import { PlayoffOddsWheel } from "@/components/playoff-odds-wheel"
 import { PlayoffOddsFilterBar, STATS_MODEL_OPTIONS } from "@/components/playoff-odds-filter-bar"
 import { usePlayoffOdds } from "@/lib/hockey-data"
 import { CLIENT_WHATIF_ITERATIONS, computePlayoffOdds } from "@/lib/playoff-odds"
+import { computeWheelTeamOrder } from "@/lib/playoff-wheel-geometry"
 import { isGoalWeightedMode } from "@/lib/playoff-odds-types"
+import { cn } from "@/lib/utils"
 import type {
   AttendanceTier,
   BigGameOutcomeKey,
   GameAttendanceOverride,
+  PlayoffOddsChartView,
   PlayoffOddsMode,
   PlayoffOddsSnapshot,
 } from "@/lib/playoff-odds-types"
+
+const LEAGUE_CHART_TABS: ReadonlyArray<{ id: PlayoffOddsChartView; label: string }> = [
+  { id: "trends", label: "Season Trends" },
+  { id: "wheel", label: "Championship Wheel" },
+]
 
 export function PlayoffOddsView({
   season,
   initialMode = "weighted",
   initialTeam,
+  initialChart = "trends",
   initialData,
   onUrlStateChange,
 }: {
   season?: string
   initialMode?: PlayoffOddsMode
   initialTeam?: string
+  initialChart?: PlayoffOddsChartView
   initialData?: PlayoffOddsSnapshot
-  onUrlStateChange?: (next: { mode: PlayoffOddsMode; team?: string }) => void
+  onUrlStateChange?: (next: {
+    mode: PlayoffOddsMode
+    team?: string
+    chart?: PlayoffOddsChartView
+  }) => void
 }) {
   const [mode, setMode] = useState<PlayoffOddsMode>(initialMode)
   const [selectedTeamSlug, setSelectedTeamSlug] = useState<string | null>(initialTeam ?? null)
+  const [chartView, setChartView] = useState<PlayoffOddsChartView>(initialChart)
   const [lockedOutcomes, setLockedOutcomes] = useState<Record<string, BigGameOutcomeKey>>({})
   const [attendanceOverrides, setAttendanceOverrides] = useState<Record<string, GameAttendanceOverride>>({})
   const [highlightedSlug, setHighlightedSlug] = useState<string | null>(null)
@@ -43,6 +59,7 @@ export function PlayoffOddsView({
     seasonKey: string
     snapshotSeasonId: string
   } | null>(null)
+  const chartTabRefs = useRef<Array<HTMLButtonElement | null>>([])
 
   useEffect(() => {
     setMode(initialMode)
@@ -54,6 +71,10 @@ export function PlayoffOddsView({
   useEffect(() => {
     setSelectedTeamSlug(initialTeam ?? null)
   }, [initialTeam])
+
+  useEffect(() => {
+    setChartView(initialChart)
+  }, [initialChart])
 
   // Clear What-If state if user switches seasons
   useEffect(() => {
@@ -82,18 +103,34 @@ export function PlayoffOddsView({
       if (!isGoalWeightedMode(nextMode)) {
         setAttendanceOverrides({})
       }
-      onUrlStateChange?.({ mode: nextMode, team: selectedTeamSlug ?? undefined })
+      onUrlStateChange?.({
+        mode: nextMode,
+        team: selectedTeamSlug ?? undefined,
+        chart: chartView,
+      })
     },
-    [baselineSnapshot, isStaleData, season, onUrlStateChange, selectedTeamSlug]
+    [baselineSnapshot, isStaleData, season, onUrlStateChange, selectedTeamSlug, chartView]
   )
 
   const handleSelectTeam = useCallback(
     (slug: string | null) => {
       setSelectedTeamSlug(slug)
       setHighlightedSlug(null)
-      onUrlStateChange?.({ mode, team: slug ?? undefined })
+      onUrlStateChange?.({ mode, team: slug ?? undefined, chart: chartView })
     },
-    [mode, onUrlStateChange]
+    [mode, chartView, onUrlStateChange]
+  )
+
+  const handleChartViewChange = useCallback(
+    (nextChart: PlayoffOddsChartView) => {
+      setChartView(nextChart)
+      onUrlStateChange?.({
+        mode,
+        team: selectedTeamSlug ?? undefined,
+        chart: nextChart,
+      })
+    },
+    [mode, selectedTeamSlug, onUrlStateChange]
   )
 
   // Selecting a team from a table row lower on the page should bring the team view into view
@@ -233,6 +270,7 @@ export function PlayoffOddsView({
       configuredPlayoffTeams: baselineSnapshot.format.playoffSpots,
       resolvedFormat: baselineSnapshot.format,
       games: baselineSnapshot.regularGames,
+      playoffGames: baselineSnapshot.playoffGames,
       mode: baselineMatchesRequest ? mode : baselineSnapshot.mode,
       iterations: CLIENT_WHATIF_ITERATIONS,
       includeTimeline: false,
@@ -260,6 +298,11 @@ export function PlayoffOddsView({
     if (!baselineSnapshot || !baselineMatchesRequest || !hasWhatIf) return undefined
     return new Map(baselineSnapshot.teams.map((t) => [t.slug, t]))
   }, [baselineSnapshot, baselineMatchesRequest, hasWhatIf])
+
+  const baselineWheelTeamOrder = useMemo(() => {
+    if (!baselineSnapshot || !hasWhatIf) return undefined
+    return computeWheelTeamOrder(baselineSnapshot.teams).map((t) => t.slug)
+  }, [baselineSnapshot, hasWhatIf])
 
   if (season === "all") {
     return (
@@ -448,13 +491,78 @@ export function PlayoffOddsView({
             </>
           ) : (
             <>
-              {/* All teams: SCS-style Points + Chance Will Make Playoffs charts */}
-              <PlayoffOddsLeagueCharts
-                snapshot={activeSnapshot}
-                highlightedSlug={highlightedSlug}
-                onHighlight={setHighlightedSlug}
-                isWhatIfActive={hasWhatIf}
-              />
+              {/* All teams: League visualization switcher (Season Trends default | Championship Wheel) */}
+              <div className="space-y-3">
+                <div className="flex items-center gap-1">
+                  <div
+                    role="tablist"
+                    aria-label="League visualization"
+                    className="inline-flex flex-nowrap items-center gap-0.5 overflow-x-auto rounded-md border border-border/60 bg-muted/40 p-0.5 text-xs"
+                  >
+                    {LEAGUE_CHART_TABS.map((tab, idx) => {
+                      const active = chartView === tab.id
+                      return (
+                        <button
+                          key={tab.id}
+                          ref={(el) => {
+                            chartTabRefs.current[idx] = el
+                          }}
+                          id={`league-chart-tab-${tab.id}`}
+                          type="button"
+                          role="tab"
+                          aria-selected={active}
+                          tabIndex={active ? 0 : -1}
+                          onClick={() => handleChartViewChange(tab.id)}
+                          onKeyDown={(e) => {
+                            let nextIdx: number
+                            if (e.key === "ArrowRight") nextIdx = (idx + 1) % LEAGUE_CHART_TABS.length
+                            else if (e.key === "ArrowLeft")
+                              nextIdx = (idx - 1 + LEAGUE_CHART_TABS.length) % LEAGUE_CHART_TABS.length
+                            else if (e.key === "Home") nextIdx = 0
+                            else if (e.key === "End") nextIdx = LEAGUE_CHART_TABS.length - 1
+                            else return
+                            e.preventDefault()
+                            handleChartViewChange(LEAGUE_CHART_TABS[nextIdx].id)
+                            chartTabRefs.current[nextIdx]?.focus()
+                          }}
+                          className={cn(
+                            "relative cursor-pointer whitespace-nowrap rounded px-3 py-1.5 text-[11px] font-medium transition-colors",
+                            "aria-selected:after:content-[''] aria-selected:after:absolute aria-selected:after:inset-x-2 aria-selected:after:bottom-0 aria-selected:after:border-b-2 aria-selected:after:border-foreground",
+                            active
+                              ? "bg-card text-foreground shadow-xs"
+                              : "text-muted-foreground hover:text-foreground"
+                          )}
+                        >
+                          {tab.label}
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+
+                <div
+                  role="tabpanel"
+                  aria-labelledby={`league-chart-tab-${chartView}`}
+                >
+                  {chartView === "wheel" ? (
+                    <PlayoffOddsWheel
+                      snapshot={activeSnapshot}
+                      highlightedSlug={highlightedSlug}
+                      onHighlight={setHighlightedSlug}
+                      onSelectTeam={(slug) => handleSelectTeamFromTable(slug)}
+                      baselineTeamOrder={baselineWheelTeamOrder}
+                      isWhatIfActive={hasWhatIf}
+                    />
+                  ) : (
+                    <PlayoffOddsLeagueCharts
+                      snapshot={activeSnapshot}
+                      highlightedSlug={highlightedSlug}
+                      onHighlight={setHighlightedSlug}
+                      isWhatIfActive={hasWhatIf}
+                    />
+                  )}
+                </div>
+              </div>
 
               {/* Playoff Odds & Seed Distribution Table */}
               <PlayoffOddsTable

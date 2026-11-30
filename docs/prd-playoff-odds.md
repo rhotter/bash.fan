@@ -8,6 +8,7 @@
 > - [Deep Research Report](./research-sports-club-stats.md)
 > - [Technical Design Document (Pipeline & Site/UX)](./tdd-playoff-odds.md)
 > - [Attendance Impact & Full-Strength Design Doc](./superpowers/specs/2026-11-23-playoff-odds-attendance-design.md)
+> - [Championship Wheel & Postseason Simulation Design Doc](./superpowers/specs/2026-11-29-playoff-odds-wheel-design.md)
 > - [Head-to-Head Standings PRD](./prd-head-to-head.md)
 
 ---
@@ -25,19 +26,20 @@ Now that Sports Club Stats is offline, this PRD defines a native, modern **Playo
 ## 2. Goals & Non-Goals
 
 ### 2.1 Goals
-1. **Playoff & Seed Probability Table**: Display every team's Playoff Qualification %, exact clinch/elimination status (`In` / `Out`), week-over-week delta (`Change`), full Seed `1..N` probability distribution with clear playoff & direct-bye cut lines, `Avg Seed`, `Att`, `Strength`, `Full Str`, and `RPI`.
-2. **Big Games ("Who Should We Root For?")**: Automatically rank upcoming games by total playoff impact and show per-outcome conditional Playoff % and Avg Seed across regulation and OT/SO results (`Away Reg`, `Away OT/SO`, `Home OT/SO`, `Home Reg`), surfacing both participating teams *and* any scoreboard-watching team whose regulation-anchored odds move meaningfully above Monte Carlo noise (`≥ 0.5 pp` playoff swing or `≥ 0.15` seed swing, `z ≥ 2.5`).
-3. **Interactive Team Drill-Down**: Clicking any team opens a dedicated Team View showing:
+1. **Playoff & Seed Probability Table**: Display every team's Playoff Qualification %, exact clinch/elimination status (`In` / `Out`), week-over-week delta (`Change`), full Seed `1..N` probability distribution with clear playoff & direct-bye cut lines, plus Summary columns (`Cup %`, `Avg Seed`, `Att`, `Strength`, `Full Str`, and `RPI` — keeping per-round Semis/Finals columns out of the main table so horizontal density stays crisp).
+2. **Postseason Bracket Simulation & MoneyPuck-Inspired Championship Wheel**: Extend the 100,000-iteration Monte Carlo engine (and 20,000-iteration client What-If simulator) to play out BASH's postseason bracket using an isolated deterministic PRNG stream (`bracketRand`), powering a responsive single-SVG **Championship Wheel** alongside **Season Trends** (with **`Season Trends` default** and **`Championship Wheel` as the 2nd option**, shallowly synced via `?chart=wheel`). Supports 7-team Fall (1-game 4v5 Play-In + Best-of-3 Semis/Finals), 6-team Fall (Best-of-3 Semis/Finals), Summer single-elimination (intentionally preserving the 100% outer **`Make Playoffs`** ring as a Summer League running joke!), live in-progress playoffs, and completed historical seasons.
+3. **Big Games ("Who Should We Root For?")**: Automatically rank upcoming games by total playoff impact and show per-outcome conditional Playoff % and Avg Seed across regulation and OT/SO results (`Away Reg`, `Away OT/SO`, `Home OT/SO`, `Home Reg`), surfacing both participating teams *and* any scoreboard-watching team whose regulation-anchored odds move meaningfully above Monte Carlo noise (`≥ 0.5 pp` playoff swing or `≥ 0.15` seed swing, `z ≥ 2.5`).
+4. **Interactive Team Drill-Down**: Clicking any team opens a dedicated Team View showing:
    - **4 Key Scorecards** (`Projected Seed`, `Rating & Pace` including `Full Str`, `RPI`, `Attendance` with avg headcount, `Low`/`High` badge, and Wins vs. Losses splits) with tap/hover/focus tooltips explaining each metric.
    - **Season Trajectory Chart** across every completed matchday (plus a dashed `"What-If"` endpoint when outcomes are locked) with 3 hover-tooltipped views (`Playoff %`, `Avg seed`, `vs .500 pace`).
    - **Finish Scenarios Table** (`Reg wins`, `Final PTS`, `Playoff %`, `Seed range`, `Sims`, with a `With OTLs` toggle) bucketed by actual regulation wins (`1` win per row when `< 10` games remain, `2` wins per row for `10+` games, with isolated tail probing and `< 250` low-sample `*` flags).
    - **Team-Filtered Big Games** showing every upcoming matchup that moves that team's odds.
-4. **Interactive "What-If" Game & Attendance Picker**: Let players toggle hypothetical winners (and per-game `What-If Attendance` bench overrides in goal-weighted modes) on the upcoming matchday's games and immediately see the entire Playoff Odds table and Seed matrix recalculate live in the browser!
-5. **Mode Transparency & Calibration**: Default to **BASH Weighted**—calibrated via season-blocked Leave-One-Season-Out (LOSO) cross-validation across 2,107 non-forfeit BASH games—while letting users switch with one click to **BASH Full-Strength Adj** (goal-rate attendance-adjusted strength), **50/50** (pure schedule/coin-flip math, like Sports Club Stats's `2.html` view), or **SCS Classic** (`Pts% + p225` fixed-strength regression, for nostalgic exact parity).
-6. **Zero-Friction Navigation & Mobile Polish**: Integrate seamlessly as a 3rd view inside `/standings` (`Standings` | `Head to Head` | `Playoff Odds` via `/standings?view=odds`) AND expose a clean direct route `/playoff-odds` for easy sharing in team chats and social links.
+5. **Interactive "What-If" Game & Attendance Picker**: Let players toggle hypothetical winners (and per-game `What-If Attendance` bench overrides in goal-weighted modes) on the upcoming matchday's games and immediately see the Playoff Odds table, Seed matrix, Season Trends, and Championship Wheel recalculate live in the browser!
+6. **Mode Transparency & Calibration**: Default to **BASH Weighted**—calibrated via season-blocked Leave-One-Season-Out (LOSO) cross-validation across 2,107 non-forfeit regular-season games and evaluated across 285 historical decisive BASH playoff games (`62.2%` Fall / `61.9%` Summer accuracy)—while letting users switch with one click to **BASH Full-Strength Adj** (goal-rate attendance-adjusted strength), **50/50** (pure schedule/coin-flip math, like Sports Club Stats's `2.html` view), or **SCS Classic** (`Pts% + p225` fixed-strength regression, for nostalgic exact parity).
+7. **Zero-Friction Navigation & Mobile Polish**: Integrate seamlessly as a 3rd view inside `/standings` (`Standings` | `Head to Head` | `Playoff Odds` via `/standings?view=odds`) AND expose a clean direct route `/playoff-odds` for easy sharing in team chats and social links.
 
 ### 2.2 Non-Goals
-- **Playoff Bracket Win / Championship Odds**: Focuses exclusively on regular-season playoff qualification and regular-season seeding (1st through $N$th). Postseason series odds can be layered on later.
+- **Per-Round Percentage Columns in Main Table & Postseason Big Games**: Only `Cup %` appears in `PlayoffOddsTable`'s Summary section (full round-by-round breakdown lives inside the Championship Wheel); `BigGamesSection` remains scoped to regular-season upcoming games.
 - **Individual RSVP / Player-Level Projections & Shot Metrics**: Team-level bench attendance is now modeled via `Full Str`, the **BASH Full-Strength Adj** model, and Big Games **What-If Attendance** overrides; individual player/RSVP availability, shot-share (`SF%`), and `PDO` remain future work.
 - **Modifying Official Standings Table (`StandingsTab`)**: The existing `Standings` tab remains untouched; official Rule 213 tiebreakers power the Playoff Odds simulator.
 
@@ -142,7 +144,9 @@ Strict adherence to `AGENTS.md` and `modern-web-guidance` (`content-first-noise-
 #### Section 1: Top-Level Team Selector & Season Header
 - **Top-Level Team Filter Bar** (above all content, zero metadata clutter above it): `All teams` + one button per team (compact `<select>` on mobile) to switch cleanly between the league overview and any team's dedicated view.
 - **Season Header**: `[Season name] playoff odds` (e.g., `Fall 2026-2027 playoff odds`), followed by *"We ran 100k simulations for 4 different models."* and the active `[Model]: [Model description]` line alongside the **Stats Model** selector (`BASH Weighted` | `BASH Full-Strength Adj` | `50/50` | `SCS Classic`).
-- **Season Trend Charts (`PlayoffOddsLeagueCharts`)**: Franchise/team-colored line charts (`Points` and `Chance will make playoffs` / `Projected seed`) with interactive team highlight pills on desktop, a clean single-row team-logo selector bar on mobile (where the Playoff Odds chart stacks above the Points chart), and a dashed `"What-If"` endpoint when outcomes or bench overrides are active.
+- **League Visualization Switcher (`Season Trends` default | `Championship Wheel`)**:
+  - **Season Trends (`PlayoffOddsLeagueCharts`, default)**: Franchise/team-colored line charts (`Points` and `Chance will make playoffs` / `Projected seed`) with interactive team highlight pills on desktop, a clean single-row team-logo selector bar on mobile (where the Playoff Odds chart stacks above the Points chart), and a dashed `"What-If"` endpoint when outcomes or bench overrides are active.
+  - **Championship Wheel (`PlayoffOddsWheel`, 2nd option, `?chart=wheel`)**: Responsive single-SVG MoneyPuck-inspired concentric ring wheel showing proportional team advancement from `Make Playoffs` inward to `Win Cup` (keeping Summer's `100%` outer `Make Playoffs` ring intact), with darker-outer to brighter-inner team shading, WCAG contrast text, dynamic 12 o'clock ring title pills, orbiting logos, center trophy/champion/hover readout, synchronized table highlighting, and live What-If reactivity anchored to baseline clock order.
 - If the user has locked hypothetical winners or set bench overrides in **What-If Mode**, a clean banner appears right above the table: *"What-If scenario active (2 games locked · 1 bench override) — Projected odds updated."* with a one-click **Reset What-If** CTA.
 
 #### Section 2: Playoff Odds & Seed Distribution Table (Signature Deliverable #1)
@@ -152,6 +156,7 @@ Strict adherence to `AGENTS.md` and `modern-web-guidance` (`content-first-noise-
   - **Record & Standings Context**: `PTS`, `GP` (with `GIH` tooltip/subtext), `Record` (`W-OTW-OTL-L`, appending `-${ties}T` for historical seasons with ties), `GD` (`+/-`).
   - **Playoff %**: Prominent tabular figure (`In`, `Out`, `>99.9%`, `<0.1%`, or `89.6%`) with inline mini progress bar and **WoW `Change`** badge (noise-floored at `0.5 pp` server / `1.0 pp` What-If). *(In Summer seasons where all teams make playoffs, adapts to emphasize **#1 Seed / Top Seeds**.)*
   - **Seed 1 .. N Matrix** (grouped under spanning `<th colSpan={N}>Projected Finish Seed (%)</th>`): Each cell displays integer `%` (or `—` for `0%`, `<1` for `<0.5%`) with subtle proportional background fill and hover/focus tooltip showing honest 1-decimal precision + 95% MC margin (e.g., `36.1% ±0.3 · Seed #1`). Vertical divider between Seed 3 & Seed 4 (dashed, `Bye`) and thicker cut line after Seed `playoffSpots` (solid, `Playoff cut`).
+  - **Cup %** (1st column inside `Summary`): Sortable championship probability (`Won` pill for decided champion, `—` for `0%`, `<0.1%` for sub-tenth alive longshots, or `1-decimal %` with hover tooltip showing 95% MC margin). Other per-round columns (`Semis %`, `Finals %`) are intentionally kept out of the table.
   - **Avg Seed**: 1-decimal expected finish (e.g. `2.4`) + subtle delta vs. prior matchday (noise-floored at `0.05`).
   - **Att & Full Str** (in `Record & strength` group): `Att` displays mean dressed headcount with neutral `Low` / `High` badges only (omitting `Avg` while keeping it in tooltips, or `—` when boxscores are unavailable); `Full Str` (on `sm+`, inside the `Str` tooltip, and on `TeamOddsPanel`'s `Rating & Pace` scorecard) displays the attendance-neutral strength rating + delta vs. observed `Str` in `BASH Weighted` and `BASH Full-Strength Adj` modes.
   - **Strength** (hidden on `< md`, available in Team View): Mode-aware tooltip (`BASH Weighted`, `BASH Full-Strength Adj`, `50/50`, `SCS Classic`) contrasting **PythagenPuck Expected Win%** vs. non-forfeit **Pts%**.
@@ -205,7 +210,7 @@ When a user selects a team from the top selector, table row, or URL (`?team=<slu
 ## 6. Verification & Success Criteria
 
 1. **Mathematical Accuracy**:
-   - $\sum_t P(\text{playoffs}_t) = \text{playoffSpots} \times 100\%$ (within floating-point rounding) and $\sum_t P(\text{seed}_{t,k}) = 100\%$ for every seed $k$.
+   - $\sum_t P(\text{playoffs}_t) = \text{playoffSpots} \times 100\%$, $\sum_t P(\text{seed}_{t,k}) = 100\%$ for every seed $k$, and postseason round conservation ($\sum_t P(\text{semis}_t) = 400\%$, $\sum_t P(\text{finals}_t) = 200\%$, $\sum_t P(\text{cup}_t) = 100\%$) with per-team monotonicity across rounds.
    - Exact reproduction of archived 2018–2019 Sports Club Stats BASH snapshot (`±0.5%`) in `SCS Classic` mode.
    - Exact Rule 213 tiebreaker behavior verified on unit tests covering `ROW` (excluding SO wins) and 2-way / 3-way `H2H` percentage ties.
 2. **Performance**:

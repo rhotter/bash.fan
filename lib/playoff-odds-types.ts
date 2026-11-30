@@ -1,5 +1,34 @@
 export type PlayoffOddsMode = "weighted" | "full_strength" | "50_50" | "classic"
 
+export type PlayoffOddsChartView = "trends" | "wheel"
+
+export type PlayoffRoundKey = "makePlayoffs" | "makeSemis" | "makeFinals" | "winCup"
+
+export interface PlayoffRoundDescriptor {
+  key: PlayoffRoundKey
+  /** Display label on the ring (e.g., "Make Playoffs", "Make Semis", "Make Finals", "Win Cup") */
+  label: string
+  /** Short label for narrow spaces / mobile strip (e.g., "Playoffs", "Semis", "Finals", "Win Cup") */
+  shortLabel: string
+  /** Expected number of advancing teams (e.g., 5, 4, 2, 1) — sum of team percentages equals slots * 100 */
+  slots: number
+}
+
+export interface PlayoffBracketGame {
+  id: string
+  date: string
+  time?: string
+  awaySlug: string
+  homeSlug: string
+  awayScore: number | null
+  homeScore: number | null
+  status: "final" | "upcoming" | "live"
+  gameType?: string | null
+  bracketRound: string | null
+  seriesId: string | null
+  seriesGameNumber: number | null
+}
+
 export type BigGameOutcomeKey = "away_reg" | "away_ot" | "home_ot" | "home_reg"
 
 export type SeasonKind = "fall" | "summer"
@@ -168,6 +197,10 @@ export interface TeamOddsRow {
   whatIfRows: WhatIfRecordRow[]
   /** Finish rows conditioned on 0 remaining OT/SO games for this team (regulation wins/losses only) */
   whatIfRowsNoOt?: WhatIfRecordRow[]
+  /** Postseason advancement probabilities (0..100 at 3-decimal precision) keyed by active round */
+  roundPcts?: Partial<Record<PlayoffRoundKey, number>>
+  /** Championship win probability (0..100 at 3-decimal precision), mirroring roundPcts.winCup */
+  winCupPct?: number
 }
 
 export interface BigGameOutcomeCell {
@@ -247,8 +280,20 @@ export interface PlayoffOddsSnapshot {
   timeline: TimelinePoint[]
   /** Compact regular-season schedule enabling instant client-side What-If re-simulation */
   regularGames: PlayoffSimGame[]
+  /** Active postseason round descriptors ordered outermost -> innermost */
+  playoffRounds?: PlayoffRoundDescriptor[]
+  /** Compact postseason schedule forwarded for client-side What-If & live playoff resolution */
+  playoffGames?: PlayoffBracketGame[]
+  /** Set when a completed or clinched postseason has a decided champion */
+  championSlug?: string | null
   /** Team slug -> hex color (season_teams.color, falling back to franchise color) */
   teamColors?: Record<string, string>
+}
+
+export function parsePlayoffOddsChartView(
+  value: string | null | undefined
+): PlayoffOddsChartView {
+  return value === "wheel" ? "wheel" : "trends"
 }
 
 export function isValidPlayoffOddsMode(value: string | null | undefined): value is PlayoffOddsMode {

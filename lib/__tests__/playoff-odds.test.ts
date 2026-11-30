@@ -5,11 +5,12 @@ import {
   computeWeightedStrength,
   deAttendGameGoals,
   log5,
+  resolveBracketPlan,
   resolvePlayoffFormat,
   rankTeamsRule213,
   computePlayoffOdds,
 } from "@/lib/playoff-odds"
-import type { PlayoffSimGame } from "@/lib/playoff-odds-types"
+import type { PlayoffBracketGame, PlayoffSimGame } from "@/lib/playoff-odds-types"
 
 function makeGame(
   overrides: Partial<PlayoffSimGame> & {
@@ -1836,5 +1837,613 @@ describe("Playoff Odds Audit Fixes — SCS Classic Fixed Strengths, otLoserGoals
     // Should be close to 12% target (not drifted down to ~9-10%)
     expect(realizedExtraPct).toBeGreaterThan(10.8)
     expect(realizedExtraPct).toBeLessThan(13.5)
+  })
+})
+
+describe("postseason bracket simulation & round odds", () => {
+  it("resolves bracket plans for Fall, Summer (keeping Make Playoffs ring), and 0-game seasons", () => {
+    // 7-team Fall (5 playoff spots): 4 rings, Bo1 Play-In, Bo3 Semis & Finals
+    const fall7 = resolveBracketPlan(
+      resolvePlayoffFormat({ seasonType: "fall", seasonStatus: "active", configuredPlayoffTeams: 5, teamCount: 7 }),
+      "fall"
+    )
+    expect(fall7.rounds.map((r) => [r.key, r.slots])).toEqual([
+      ["makePlayoffs", 5],
+      ["makeSemis", 4],
+      ["makeFinals", 2],
+      ["winCup", 1],
+    ])
+    expect(fall7.playInWinsNeeded).toBe(1)
+    expect(fall7.semiWinsNeeded).toBe(2)
+    expect(fall7.finalWinsNeeded).toBe(2)
+
+    // 6-team Fall (4 playoff spots): 3 rings, Bo3 Semis & Finals
+    const fall6 = resolveBracketPlan(
+      resolvePlayoffFormat({ seasonType: "fall", seasonStatus: "active", configuredPlayoffTeams: 4, teamCount: 6 }),
+      "fall"
+    )
+    expect(fall6.rounds.map((r) => [r.key, r.slots])).toEqual([
+      ["makePlayoffs", 4],
+      ["makeFinals", 2],
+      ["winCup", 1],
+    ])
+    expect(fall6.semiWinsNeeded).toBe(2)
+    expect(fall6.finalWinsNeeded).toBe(2)
+
+    // 6-team Summer (all qualify): 4 rings INCLUDING Make Playoffs, single-elim
+    const summer6 = resolveBracketPlan(
+      resolvePlayoffFormat({ seasonType: "summer", seasonStatus: "active", configuredPlayoffTeams: 6, teamCount: 6 }),
+      "summer"
+    )
+    expect(summer6.rounds.map((r) => [r.key, r.slots])).toEqual([
+      ["makePlayoffs", 6],
+      ["makeSemis", 4],
+      ["makeFinals", 2],
+      ["winCup", 1],
+    ])
+    expect(summer6.qfWinsNeeded).toBe(1)
+    expect(summer6.semiWinsNeeded).toBe(1)
+    expect(summer6.finalWinsNeeded).toBe(1)
+
+    // 4-team Summer (all qualify): 3 rings INCLUDING Make Playoffs
+    const summer4 = resolveBracketPlan(
+      resolvePlayoffFormat({ seasonType: "summer", seasonStatus: "active", configuredPlayoffTeams: 4, teamCount: 4 }),
+      "summer"
+    )
+    expect(summer4.rounds.map((r) => [r.key, r.slots])).toEqual([
+      ["makePlayoffs", 4],
+      ["makeFinals", 2],
+      ["winCup", 1],
+    ])
+
+    // 0-game empty season guard
+    const empty = resolveBracketPlan(
+      resolvePlayoffFormat({ seasonType: "fall", seasonStatus: "active", teamCount: 0 }),
+      "fall"
+    )
+    expect(empty.rounds).toEqual([])
+  })
+
+  it("infers series length from scheduled tbd games while preserving Fall Bo3 default on single upcoming Game 1", () => {
+    const format7 = resolvePlayoffFormat({
+      seasonType: "fall",
+      seasonStatus: "active",
+      configuredPlayoffTeams: 5,
+      teamCount: 7,
+    })
+
+    // Only Game 1 of an upcoming Fall semifinal is scheduled so far -> keep Bo3 default (2 wins)
+    const singleUpcomingSemi: PlayoffBracketGame[] = [
+      {
+        id: "g1",
+        date: "2027-04-17",
+        awaySlug: "tbd",
+        homeSlug: "tbd",
+        awayScore: null,
+        homeScore: null,
+        status: "upcoming",
+        bracketRound: "semifinal",
+        seriesId: "sf-a",
+        seriesGameNumber: 1,
+      },
+    ]
+    const planGuard = resolveBracketPlan(format7, "fall", singleUpcomingSemi)
+    expect(planGuard.semiWinsNeeded).toBe(2)
+
+    // Explicit 5-game series inferred from maxSeriesGameNumber
+    const bo5Final: PlayoffBracketGame[] = [
+      {
+        id: "g2",
+        date: "2027-05-01",
+        awaySlug: "tbd",
+        homeSlug: "tbd",
+        awayScore: null,
+        homeScore: null,
+        status: "upcoming",
+        bracketRound: "final",
+        seriesId: "final",
+        seriesGameNumber: 5,
+      },
+    ]
+    const planBo5 = resolveBracketPlan(format7, "fall", bo5Final)
+    expect(planBo5.finalWinsNeeded).toBe(3)
+  })
+
+  it("conserves round probability sums, maintains per-team monotonicity, and keeps regular-season stateHash/odds isolated", () => {
+    const teams = ["seals", "loons", "yetis", "reign", "haze", "rink-rats", "landsharks"]
+    const games = buildSyntheticSeason(teams, 3, 4)
+
+    const scheduledPlayoffs: PlayoffBracketGame[] = [
+      { id: "po1", date: "2027-04-11", awaySlug: "tbd", homeSlug: "tbd", awayScore: null, homeScore: null, status: "upcoming", bracketRound: "play-in", seriesId: "play-in", seriesGameNumber: 1 },
+      { id: "po2", date: "2027-04-17", awaySlug: "tbd", homeSlug: "tbd", awayScore: null, homeScore: null, status: "upcoming", bracketRound: "semifinal", seriesId: "sf-a", seriesGameNumber: 1 },
+      { id: "po3", date: "2027-04-18", awaySlug: "tbd", homeSlug: "tbd", awayScore: null, homeScore: null, status: "upcoming", bracketRound: "semifinal", seriesId: "sf-a", seriesGameNumber: 2 },
+      { id: "po4", date: "2027-04-24", awaySlug: "tbd", homeSlug: "tbd", awayScore: null, homeScore: null, status: "upcoming", bracketRound: "semifinal", seriesId: "sf-a", seriesGameNumber: 3 },
+    ]
+
+    const snapNoPo = computePlayoffOdds({
+      seasonId: "bash-2026-2027",
+      seasonName: "BASH 2026-2027",
+      seasonType: "fall",
+      seasonStatus: "active",
+      configuredPlayoffTeams: 5,
+      games,
+      mode: "weighted",
+      iterations: 10_000,
+      includeTimeline: false,
+      includeTailProbes: false,
+    })
+
+    const snapWithUpcomingPo = computePlayoffOdds({
+      seasonId: "bash-2026-2027",
+      seasonName: "BASH 2026-2027",
+      seasonType: "fall",
+      seasonStatus: "active",
+      configuredPlayoffTeams: 5,
+      games,
+      playoffGames: scheduledPlayoffs,
+      mode: "weighted",
+      iterations: 10_000,
+      includeTimeline: false,
+      includeTailProbes: false,
+    })
+
+    // Upcoming placeholder playoffGames must NOT perturb baseline stateHash or regular-season odds
+    expect(snapWithUpcomingPo.stateHash).toBe(snapNoPo.stateHash)
+    expect(snapWithUpcomingPo.teams.map((t) => t.playoffPct)).toEqual(snapNoPo.teams.map((t) => t.playoffPct))
+    expect(snapWithUpcomingPo.teams.map((t) => t.seedPcts)).toEqual(snapNoPo.teams.map((t) => t.seedPcts))
+    expect(snapWithUpcomingPo.playoffGames).toEqual(scheduledPlayoffs)
+
+    // Round descriptors & probability conservation (500 / 400 / 200 / 100)
+    expect(snapNoPo.playoffRounds?.map((r) => r.key)).toEqual([
+      "makePlayoffs",
+      "makeSemis",
+      "makeFinals",
+      "winCup",
+    ])
+    const sumKey = (k: "makePlayoffs" | "makeSemis" | "makeFinals" | "winCup") =>
+      snapNoPo.teams.reduce((acc, t) => acc + (t.roundPcts?.[k] ?? 0), 0)
+
+    expect(sumKey("makePlayoffs")).toBeGreaterThan(499)
+    expect(sumKey("makePlayoffs")).toBeLessThan(501)
+    expect(sumKey("makeSemis")).toBeGreaterThan(399)
+    expect(sumKey("makeSemis")).toBeLessThan(401)
+    expect(sumKey("makeFinals")).toBeGreaterThan(199)
+    expect(sumKey("makeFinals")).toBeLessThan(201)
+    expect(sumKey("winCup")).toBeGreaterThan(99.5)
+    expect(sumKey("winCup")).toBeLessThan(100.5)
+
+    // Per-team monotonicity & winCupPct mirror
+    for (const t of snapNoPo.teams) {
+      const rp = t.roundPcts!
+      expect(rp.makePlayoffs!).toBeGreaterThanOrEqual(rp.makeSemis!)
+      expect(rp.makeSemis!).toBeGreaterThanOrEqual(rp.makeFinals!)
+      expect(rp.makeFinals!).toBeGreaterThanOrEqual(rp.winCup!)
+      expect(t.winCupPct).toBe(rp.winCup)
+    }
+
+    // Top team beats bottom team in Cup odds
+    const seals = snapNoPo.teams.find((t) => t.slug === "seals")!
+    const landsharks = snapNoPo.teams.find((t) => t.slug === "landsharks")!
+    expect(seals.winCupPct!).toBeGreaterThan(landsharks.winCupPct!)
+  })
+
+  it("keeps the Make Playoffs ring at 100% for every team in Summer League and preserves round sums", () => {
+    const teams = ["a", "b", "c", "d", "e", "f"]
+    const games = buildSyntheticSeason(teams, 2, 2)
+    const snap = computePlayoffOdds({
+      seasonId: "2026-summer",
+      seasonName: "2026 Summer",
+      seasonType: "summer",
+      seasonStatus: "active",
+      configuredPlayoffTeams: 6,
+      games,
+      mode: "weighted",
+      iterations: 10_000,
+      includeTimeline: false,
+      includeTailProbes: false,
+    })
+
+    expect(snap.playoffRounds?.map((r) => r.key)).toEqual([
+      "makePlayoffs",
+      "makeSemis",
+      "makeFinals",
+      "winCup",
+    ])
+    for (const t of snap.teams) {
+      expect(t.roundPcts?.makePlayoffs).toBe(100)
+    }
+    const sumSemis = snap.teams.reduce((s, t) => s + (t.roundPcts?.makeSemis ?? 0), 0)
+    const sumFinals = snap.teams.reduce((s, t) => s + (t.roundPcts?.makeFinals ?? 0), 0)
+    const sumCup = snap.teams.reduce((s, t) => s + (t.winCupPct ?? 0), 0)
+    expect(sumSemis).toBeGreaterThan(399)
+    expect(sumSemis).toBeLessThan(401)
+    expect(sumFinals).toBeGreaterThan(199)
+    expect(sumFinals).toBeLessThan(201)
+    expect(sumCup).toBeGreaterThan(99.5)
+    expect(sumCup).toBeLessThan(100.5)
+  })
+
+  it("stores roundPcts and winCupPct at round3 precision so alive <0.1% longshots stay > 0 and What-If shifts Cup odds", () => {
+    // 6-team Fall (top 4): make team "f" 0-8 (huge GD deficit) with 2 remaining games while top 4 are strong
+    const teams = ["a", "b", "c", "d", "e", "f"]
+    const games: PlayoffSimGame[] = []
+    let gid = 1
+    for (let r = 0; r < 2; r++) {
+      for (let i = 0; i < teams.length; i++) {
+        for (let j = i + 1; j < teams.length; j++) {
+          const isFinal = !(r === 1 && (i >= 4 || j >= 4))
+          const away = teams[i]
+          const home = teams[j]
+          games.push(
+            makeGame({
+              id: `g${gid++}`,
+              date: `2026-11-${String(1 + (gid % 20)).padStart(2, "0")}`,
+              awaySlug: away,
+              homeSlug: home,
+              awayScore: isFinal ? (i < j ? 7 : 1) : null,
+              homeScore: isFinal ? (i < j ? 1 : 7) : null,
+              status: isFinal ? "final" : "upcoming",
+            })
+          )
+        }
+      }
+    }
+
+    const baseSnap = computePlayoffOdds({
+      seasonId: "test-precision",
+      seasonName: "Precision",
+      seasonType: "fall",
+      seasonStatus: "active",
+      configuredPlayoffTeams: 4,
+      games,
+      mode: "weighted",
+      iterations: 20_000,
+      includeTimeline: false,
+      includeTailProbes: false,
+    })
+
+    // Check 3-decimal granularity is preserved (not rounded to integer/1-decimal multiples only)
+    const hasSubTenthPrecision = baseSnap.teams.some((t) => {
+      const pct = t.winCupPct ?? 0
+      return pct > 0 && Math.abs(pct * 10 - Math.round(pct * 10)) > 1e-6
+    })
+    expect(hasSubTenthPrecision).toBe(true)
+
+    // Locking an upcoming game shifts winCupPct deterministically
+    const upcoming = games.find((g) => g.status === "upcoming")!
+    const lockedSnap = computePlayoffOdds({
+      seasonId: "test-precision",
+      seasonName: "Precision",
+      seasonType: "fall",
+      seasonStatus: "active",
+      configuredPlayoffTeams: 4,
+      games,
+      mode: "weighted",
+      iterations: 20_000,
+      includeTimeline: false,
+      includeTailProbes: false,
+      lockedOutcomes: { [upcoming.id]: "home_reg" },
+    })
+    expect(lockedSnap.stateHash).not.toBe(baseSnap.stateHash)
+    const anyCupChanged = baseSnap.teams.some((bt) => {
+      const lt = lockedSnap.teams.find((t) => t.slug === bt.slug)!
+      return lt.winCupPct !== bt.winCupPct
+    })
+    expect(anyCupChanged).toBe(true)
+  })
+
+  it("resolves exact completed postseason outcomes with bracket metadata (2026-summer shape)", () => {
+    const teams = ["a", "b", "c", "d", "e", "f"]
+    const games = buildSyntheticSeason(teams, 2, 100) // all final
+    const playoffGames: PlayoffBracketGame[] = [
+      { id: "p1", date: "2026-08-15", time: "9:00am", awaySlug: "e", homeSlug: "d", awayScore: 4, homeScore: 5, status: "final", gameType: "playoff", bracketRound: "quarterfinal", seriesId: "qf-b", seriesGameNumber: 1 },
+      { id: "p2", date: "2026-08-15", time: "10:00am", awaySlug: "f", homeSlug: "c", awayScore: 3, homeScore: 7, status: "final", gameType: "playoff", bracketRound: "quarterfinal", seriesId: "qf-d", seriesGameNumber: 1 },
+      { id: "p3", date: "2026-08-15", time: "11:00am", awaySlug: "c", homeSlug: "a", awayScore: 6, homeScore: 3, status: "final", gameType: "playoff", bracketRound: "semifinal", seriesId: "sf-a", seriesGameNumber: 1 },
+      { id: "p4", date: "2026-08-15", time: "12:00pm", awaySlug: "d", homeSlug: "b", awayScore: 4, homeScore: 5, status: "final", gameType: "playoff", bracketRound: "semifinal", seriesId: "sf-b", seriesGameNumber: 1 },
+      { id: "p5", date: "2026-08-15", time: "1:00pm", awaySlug: "c", homeSlug: "b", awayScore: 9, homeScore: 5, status: "final", gameType: "playoff", bracketRound: "final", seriesId: "final", seriesGameNumber: 1 },
+    ]
+
+    const snap = computePlayoffOdds({
+      seasonId: "2026-summer",
+      seasonName: "2026 Summer",
+      seasonType: "summer",
+      seasonStatus: "completed",
+      configuredPlayoffTeams: 6,
+      actualPlayoffTeamCount: 6,
+      games,
+      playoffGames,
+      mode: "weighted",
+      iterations: 2_000,
+      includeTimeline: false,
+      includeTailProbes: false,
+    })
+
+    const bySlug = Object.fromEntries(snap.teams.map((t) => [t.slug, t]))
+    expect(snap.championSlug).toBe("c")
+    for (const slug of teams) {
+      expect(bySlug[slug].roundPcts?.makePlayoffs).toBe(100)
+    }
+    expect(bySlug.a.roundPcts?.makeSemis).toBe(100)
+    expect(bySlug.b.roundPcts?.makeSemis).toBe(100)
+    expect(bySlug.c.roundPcts?.makeSemis).toBe(100)
+    expect(bySlug.d.roundPcts?.makeSemis).toBe(100)
+    expect(bySlug.e.roundPcts?.makeSemis).toBe(0)
+    expect(bySlug.f.roundPcts?.makeSemis).toBe(0)
+
+    expect(bySlug.c.roundPcts?.makeFinals).toBe(100)
+    expect(bySlug.b.roundPcts?.makeFinals).toBe(100)
+    expect(bySlug.a.roundPcts?.makeFinals).toBe(0)
+
+    expect(bySlug.c.winCupPct).toBe(100)
+    expect(bySlug.b.winCupPct).toBe(0)
+  })
+
+  it("reconstructs legacy completed Fall postseason outcomes chronologically without bracket metadata (2025-2026 shape)", () => {
+    const teams = ["seals", "rink-rats", "yetis", "loons", "landsharks", "reign", "haze"]
+    const games = buildSyntheticSeason(teams, 2, 100) // all final
+    // Actual playoff participants are seals, rink-rats, yetis, loons, landsharks (even if an odd tiebreak occurred)
+    const playoffGames: PlayoffBracketGame[] = [
+      { id: "1708712", date: "2026-03-29", time: "11:00am", awaySlug: "loons", homeSlug: "landsharks", awayScore: 3, homeScore: 2, status: "final", gameType: "playoff", bracketRound: null, seriesId: null, seriesGameNumber: null },
+      { id: "1708713", date: "2026-04-11", time: "10:00am", awaySlug: "yetis", homeSlug: "rink-rats", awayScore: 0, homeScore: 5, status: "final", gameType: "playoff", bracketRound: null, seriesId: null, seriesGameNumber: null },
+      { id: "1708714", date: "2026-04-11", time: "12:00pm", awaySlug: "loons", homeSlug: "seals", awayScore: 3, homeScore: 4, status: "final", gameType: "playoff", bracketRound: null, seriesId: null, seriesGameNumber: null },
+      { id: "1708715", date: "2026-04-12", time: "10:00am", awaySlug: "rink-rats", homeSlug: "yetis", awayScore: 4, homeScore: 3, status: "final", gameType: "playoff", bracketRound: null, seriesId: null, seriesGameNumber: null },
+      { id: "1708716", date: "2026-04-12", time: "12:00pm", awaySlug: "seals", homeSlug: "loons", awayScore: 1, homeScore: 4, status: "final", gameType: "playoff", bracketRound: null, seriesId: null, seriesGameNumber: null },
+      { id: "1708717", date: "2026-04-18", time: "11:00am", awaySlug: "loons", homeSlug: "seals", awayScore: 6, homeScore: 4, status: "final", gameType: "playoff", bracketRound: null, seriesId: null, seriesGameNumber: null },
+      { id: "1708719", date: "2026-04-19", time: "11:00am", awaySlug: "rink-rats", homeSlug: "loons", awayScore: 6, homeScore: 2, status: "final", gameType: "playoff", bracketRound: null, seriesId: null, seriesGameNumber: null },
+      { id: "1708720", date: "2026-04-25", time: "11:00am", awaySlug: "rink-rats", homeSlug: "loons", awayScore: 2, homeScore: 8, status: "final", gameType: "playoff", bracketRound: null, seriesId: null, seriesGameNumber: null },
+      { id: "1708721", date: "2026-04-26", time: "11:00am", awaySlug: "loons", homeSlug: "rink-rats", awayScore: 5, homeScore: 4, status: "final", gameType: "playoff", bracketRound: null, seriesId: null, seriesGameNumber: null },
+    ]
+
+    const snap = computePlayoffOdds({
+      seasonId: "2025-2026",
+      seasonName: "BASH 2025-2026",
+      seasonType: "fall",
+      seasonStatus: "completed",
+      configuredPlayoffTeams: 4,
+      actualPlayoffTeamCount: 5,
+      games,
+      playoffGames,
+      mode: "weighted",
+      iterations: 2_000,
+      includeTimeline: false,
+      includeTailProbes: false,
+    })
+
+    const bySlug = Object.fromEntries(snap.teams.map((t) => [t.slug, t]))
+    expect(snap.championSlug).toBe("loons")
+    expect(snap.teams.reduce((s, t) => s + (t.roundPcts?.makePlayoffs ?? 0), 0)).toBe(500)
+    expect(snap.teams.reduce((s, t) => s + (t.roundPcts?.makeSemis ?? 0), 0)).toBe(400)
+    expect(snap.teams.reduce((s, t) => s + (t.roundPcts?.makeFinals ?? 0), 0)).toBe(200)
+    expect(snap.teams.reduce((s, t) => s + (t.winCupPct ?? 0), 0)).toBe(100)
+
+    expect(bySlug.landsharks.roundPcts?.makePlayoffs).toBe(100)
+    expect(bySlug.landsharks.roundPcts?.makeSemis).toBe(0)
+    expect(bySlug.seals.roundPcts?.makeSemis).toBe(100)
+    expect(bySlug.yetis.roundPcts?.makeSemis).toBe(100)
+    expect(bySlug["rink-rats"].roundPcts?.makeFinals).toBe(100)
+    expect(bySlug.loons.winCupPct).toBe(100)
+    expect(bySlug.reign.roundPcts?.makePlayoffs).toBe(0)
+  })
+
+  it("reconstructs legacy completed same-day Summer playoffs ordered by time (2025-summer shape)", () => {
+    const teams = ["a", "b", "c", "d", "e", "f"]
+    const games = buildSyntheticSeason(teams, 2, 100) // all final
+    // Deliberately use IDs where lexicographic sort ("g10" < "g9") would fail if time weren't used!
+    const playoffGames: PlayoffBracketGame[] = [
+      { id: "g9", date: "2025-08-23", time: "9:00am", awaySlug: "f", homeSlug: "c", awayScore: 7, homeScore: 8, status: "final", gameType: "regular", bracketRound: null, seriesId: null, seriesGameNumber: null },
+      { id: "g8", date: "2025-08-23", time: "10:00am", awaySlug: "e", homeSlug: "d", awayScore: 5, homeScore: 7, status: "final", gameType: "regular", bracketRound: null, seriesId: null, seriesGameNumber: null },
+      { id: "g7", date: "2025-08-23", time: "11:00am", awaySlug: "d", homeSlug: "a", awayScore: 7, homeScore: 3, status: "final", gameType: "regular", bracketRound: null, seriesId: null, seriesGameNumber: null },
+      { id: "g6", date: "2025-08-23", time: "12:00pm", awaySlug: "c", homeSlug: "b", awayScore: 10, homeScore: 3, status: "final", gameType: "regular", bracketRound: null, seriesId: null, seriesGameNumber: null },
+      { id: "g10", date: "2025-08-23", time: "1:00pm", awaySlug: "d", homeSlug: "c", awayScore: 8, homeScore: 9, status: "final", gameType: "regular", bracketRound: null, seriesId: null, seriesGameNumber: null },
+    ]
+
+    const snap = computePlayoffOdds({
+      seasonId: "2025-summer",
+      seasonName: "2025 Summer",
+      seasonType: "summer",
+      seasonStatus: "completed",
+      configuredPlayoffTeams: 6,
+      actualPlayoffTeamCount: 6,
+      games,
+      playoffGames,
+      mode: "weighted",
+      iterations: 2_000,
+      includeTimeline: false,
+      includeTailProbes: false,
+    })
+
+    const bySlug = Object.fromEntries(snap.teams.map((t) => [t.slug, t]))
+    expect(snap.championSlug).toBe("c")
+    expect(bySlug.c.winCupPct).toBe(100)
+    expect(bySlug.d.roundPcts?.makeFinals).toBe(100)
+    expect(bySlug.a.roundPcts?.makeSemis).toBe(100)
+    expect(bySlug.b.roundPcts?.makeSemis).toBe(100)
+    expect(bySlug.e.roundPcts?.makeSemis).toBe(0)
+    expect(bySlug.f.roundPcts?.makeSemis).toBe(0)
+    for (const slug of teams) expect(bySlug[slug].roundPcts?.makePlayoffs).toBe(100)
+  })
+
+  it("simulates live in-progress playoffs with partial Bo3 scores, Game-1-only resolved tbd series, and conditional playoff stateHash", () => {
+    const teams = ["a", "b", "c", "d", "e", "f", "g"]
+    const games = buildSyntheticSeason(teams, 2, 100) // all regular-season games final; seed order a,b,c,d,e,f,g
+    const baseUpcomingPo: PlayoffBracketGame[] = [
+      { id: "pi1", date: "2027-04-11", awaySlug: "e", homeSlug: "d", awayScore: null, homeScore: null, status: "upcoming", bracketRound: "play-in", seriesId: "play-in", seriesGameNumber: 1 },
+      { id: "sfa1", date: "2027-04-17", awaySlug: "tbd", homeSlug: "a", awayScore: null, homeScore: null, status: "upcoming", bracketRound: "semifinal", seriesId: "sf-a", seriesGameNumber: 1 },
+      { id: "sfa2", date: "2027-04-18", awaySlug: "tbd", homeSlug: "tbd", awayScore: null, homeScore: null, status: "upcoming", bracketRound: "semifinal", seriesId: "sf-a", seriesGameNumber: 2 },
+      { id: "sfa3", date: "2027-04-24", awaySlug: "tbd", homeSlug: "tbd", awayScore: null, homeScore: null, status: "upcoming", bracketRound: "semifinal", seriesId: "sf-a", seriesGameNumber: 3 },
+      { id: "sfb1", date: "2027-04-17", awaySlug: "c", homeSlug: "b", awayScore: null, homeScore: null, status: "upcoming", bracketRound: "semifinal", seriesId: "sf-b", seriesGameNumber: 1 },
+      { id: "sfb2", date: "2027-04-18", awaySlug: "b", homeSlug: "c", awayScore: null, homeScore: null, status: "upcoming", bracketRound: "semifinal", seriesId: "sf-b", seriesGameNumber: 2 },
+      { id: "sfb3", date: "2027-04-24", awaySlug: "c", homeSlug: "b", awayScore: null, homeScore: null, status: "upcoming", bracketRound: "semifinal", seriesId: "sf-b", seriesGameNumber: 3 },
+      { id: "fin1", date: "2027-04-25", awaySlug: "tbd", homeSlug: "tbd", awayScore: null, homeScore: null, status: "upcoming", bracketRound: "final", seriesId: "final", seriesGameNumber: 1 },
+      { id: "fin2", date: "2027-05-01", awaySlug: "tbd", homeSlug: "tbd", awayScore: null, homeScore: null, status: "upcoming", bracketRound: "final", seriesId: "final", seriesGameNumber: 2 },
+      { id: "fin3", date: "2027-05-02", awaySlug: "tbd", homeSlug: "tbd", awayScore: null, homeScore: null, status: "upcoming", bracketRound: "final", seriesId: "final", seriesGameNumber: 3 },
+    ]
+    // Now Play-In is final (e beat d!) and sf-a Game 1 is final (e leads a 1-0!), while sf-a Games 2-3 still say tbd!
+    const livePo: PlayoffBracketGame[] = baseUpcomingPo.map((g) => {
+      if (g.id === "pi1") return { ...g, awayScore: 4, homeScore: 2, status: "final" }
+      if (g.id === "sfa1") return { ...g, awaySlug: "e", homeSlug: "a", awayScore: 3, homeScore: 1, status: "final" }
+      return g
+    })
+
+    const snapUpcoming = computePlayoffOdds({
+      seasonId: "bash-2026-2027",
+      seasonName: "BASH 2026-2027",
+      seasonType: "fall",
+      seasonStatus: "active",
+      configuredPlayoffTeams: 5,
+      games,
+      playoffGames: baseUpcomingPo,
+      mode: "50_50",
+      iterations: 20_000,
+      includeTimeline: false,
+      includeTailProbes: false,
+    })
+
+    const snapLive = computePlayoffOdds({
+      seasonId: "bash-2026-2027",
+      seasonName: "BASH 2026-2027",
+      seasonType: "fall",
+      seasonStatus: "active",
+      configuredPlayoffTeams: 5,
+      games,
+      playoffGames: livePo,
+      mode: "50_50",
+      iterations: 20_000,
+      includeTimeline: false,
+      includeTailProbes: false,
+    })
+
+    // stateHash changes once a playoff game is final
+    expect(snapLive.stateHash).not.toBe(snapUpcoming.stateHash)
+    expect(snapLive.championSlug).toBeNull()
+
+    const bySlug = Object.fromEntries(snapLive.teams.map((t) => [t.slug, t]))
+    // Play-In loser d is eliminated from inner rounds
+    expect(bySlug.d.roundPcts?.makePlayoffs).toBe(100)
+    expect(bySlug.d.roundPcts?.makeSemis).toBe(0)
+    expect(bySlug.d.roundPcts?.makeFinals).toBe(0)
+    expect(bySlug.d.winCupPct).toBe(0)
+
+    // e leads 1-0 in Bo3 under 50/50 -> ~75% to make finals (vs a ~25%)
+    expect(bySlug.e.roundPcts?.makeSemis).toBe(100)
+    expect(bySlug.e.roundPcts?.makeFinals).toBeGreaterThan(72)
+    expect(bySlug.e.roundPcts?.makeFinals).toBeLessThan(78)
+    expect(bySlug.a.roundPcts?.makeFinals).toBeGreaterThan(22)
+    expect(bySlug.a.roundPcts?.makeFinals).toBeLessThan(28)
+
+    // Clinched Final while seasonStatus === "active" sets championSlug
+    const clinchedPo: PlayoffBracketGame[] = livePo.map((g) => {
+      if (g.id === "sfa2") return { ...g, awaySlug: "a", homeSlug: "e", awayScore: 1, homeScore: 4, status: "final" }
+      if (g.id === "sfb1") return { ...g, awayScore: 1, homeScore: 4, status: "final" }
+      if (g.id === "sfb2") return { ...g, awayScore: 4, homeScore: 1, status: "final" }
+      if (g.id === "fin1") return { ...g, awaySlug: "e", homeSlug: "b", awayScore: 5, homeScore: 2, status: "final" }
+      if (g.id === "fin2") return { ...g, awaySlug: "b", homeSlug: "e", awayScore: 1, homeScore: 3, status: "final" }
+      return g
+    })
+    const snapClinched = computePlayoffOdds({
+      seasonId: "bash-2026-2027",
+      seasonName: "BASH 2026-2027",
+      seasonType: "fall",
+      seasonStatus: "active",
+      configuredPlayoffTeams: 5,
+      games,
+      playoffGames: clinchedPo,
+      mode: "50_50",
+      iterations: 2_000,
+      includeTimeline: false,
+      includeTailProbes: false,
+    })
+    expect(snapClinched.championSlug).toBe("e")
+    expect(snapClinched.teams.find((t) => t.slug === "e")!.winCupPct).toBe(100)
+  })
+
+  it("simulates hypothetical postseason Cup odds on an early-ended completed season with 0 playoff games", () => {
+    const teams = ["a", "b", "c", "d", "e", "f"]
+    const games = buildSyntheticSeason(teams, 2, 3) // truncated completed season
+    const snap = computePlayoffOdds({
+      seasonId: "2019-2020",
+      seasonName: "BASH 2019-2020",
+      seasonType: "fall",
+      seasonStatus: "completed",
+      configuredPlayoffTeams: 4,
+      games,
+      playoffGames: [],
+      mode: "weighted",
+      iterations: 5_000,
+      includeTimeline: false,
+      includeTailProbes: false,
+    })
+
+    expect(snap.endedEarly).toBe(true)
+    expect(snap.championSlug).toBeNull()
+    const sumCup = snap.teams.reduce((s, t) => s + (t.winCupPct ?? 0), 0)
+    expect(sumCup).toBeGreaterThan(99.5)
+    expect(sumCup).toBeLessThan(100.5)
+  })
+
+  it("preserves Game-1 positional slots in live playoffs so tied #1/#2 seeds never hijack sf-a from the Play-In winner", () => {
+    // Construct a completed regular season where "a" and "b" are identically tied through GF (draw-lots block [0..1])
+    const teams = ["a", "b", "c", "d", "e", "f", "g"]
+    const games: PlayoffSimGame[] = []
+    let gid = 1
+    // Single round-robin where a & b tie each other 3-3 (or split identical 2-round results)
+    for (let r = 0; r < 2; r++) {
+      for (let i = 0; i < teams.length; i++) {
+        for (let j = i + 1; j < teams.length; j++) {
+          let awayScore: number
+          let homeScore: number
+          if (i === 0 && j === 1) {
+            // a and b split 4-2 identically across the two rounds
+            awayScore = r === 0 ? 4 : 2
+            homeScore = r === 0 ? 2 : 4
+          } else if (i < 2 && j >= 2) {
+            awayScore = 5
+            homeScore = 2
+          } else {
+            awayScore = i < j ? 4 : 2
+            homeScore = i < j ? 2 : 4
+          }
+          games.push(
+            makeGame({
+              id: `tg${gid++}`,
+              date: `2026-11-${String(1 + (gid % 20)).padStart(2, "0")}`,
+              awaySlug: teams[i],
+              homeSlug: teams[j],
+              awayScore,
+              homeScore,
+              status: "final",
+            })
+          )
+        }
+      }
+    }
+
+    // Play-in is upcoming (d vs e), sf-a has home="a" + away="tbd", sf-b has home="b" + away="c"
+    const livePo: PlayoffBracketGame[] = [
+      { id: "pi1", date: "2027-04-11", awaySlug: "e", homeSlug: "d", awayScore: null, homeScore: null, status: "upcoming", bracketRound: "play-in", seriesId: "play-in", seriesGameNumber: 1 },
+      { id: "sfa1", date: "2027-04-17", awaySlug: "tbd", homeSlug: "a", awayScore: null, homeScore: null, status: "upcoming", bracketRound: "semifinal", seriesId: "sf-a", seriesGameNumber: 1 },
+      { id: "sfb1", date: "2027-04-17", awaySlug: "c", homeSlug: "b", awayScore: null, homeScore: null, status: "upcoming", bracketRound: "semifinal", seriesId: "sf-b", seriesGameNumber: 1 },
+      { id: "fin1", date: "2027-04-25", awaySlug: "tbd", homeSlug: "tbd", awayScore: null, homeScore: null, status: "upcoming", bracketRound: "final", seriesId: "final", seriesGameNumber: 1 },
+    ]
+
+    const snap = computePlayoffOdds({
+      seasonId: "test-tied-live-po",
+      seasonName: "Tied Live PO",
+      seasonType: "fall",
+      seasonStatus: "active",
+      configuredPlayoffTeams: 5,
+      games,
+      playoffGames: livePo,
+      mode: "50_50",
+      iterations: 10_000,
+      includeTimeline: false,
+      includeTailProbes: false,
+    })
+
+    const bySlug = Object.fromEntries(snap.teams.map((t) => [t.slug, t]))
+    // d and e MUST combine for 100% makeSemis (50% each under 50/50); b must never steal sf-a's play-in slot!
+    const piCombinedSemis = (bySlug.d.roundPcts?.makeSemis ?? 0) + (bySlug.e.roundPcts?.makeSemis ?? 0)
+    expect(piCombinedSemis).toBeCloseTo(100, 1)
+    expect(bySlug.b.roundPcts?.makeSemis).toBe(100)
   })
 })
