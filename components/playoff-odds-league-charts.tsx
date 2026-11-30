@@ -16,7 +16,7 @@ import { getTeamChartColor } from "@/lib/chart-colors"
 import { cn } from "@/lib/utils"
 import type { PlayoffOddsSnapshot } from "@/lib/playoff-odds-types"
 
-type LeagueMetric = "pts" | "playoffPct" | "avgSeed"
+type LeagueMetric = "ptsAbove500" | "playoffPct" | "avgSeed"
 
 interface ChartTeam {
   slug: string
@@ -28,7 +28,7 @@ interface ChartTeam {
 }
 
 /**
- * Sports Club Stats–style league overview: side-by-side "Points" and
+ * League overview trends: side-by-side "Points vs. .500 pace (1.5/GP)" and
  * "Chance will make playoffs" (or "Projected seed" when every team qualifies)
  * multi-team line charts with synchronized team highlighting.
  */
@@ -62,7 +62,7 @@ export function PlayoffOddsLeagueCharts({
       const row: Record<string, number | string> = { label: pt.label, date: pt.date }
       for (const t of chartTeams) {
         const entry = pt.teams[t.slug]
-        row[`pts:${t.slug}`] = entry?.pts ?? 0
+        row[`ptsAbove500:${t.slug}`] = entry?.ptsAbove500 ?? 0
         row[`playoffPct:${t.slug}`] = entry?.playoffPct ?? 0
         row[`avgSeed:${t.slug}`] = entry?.avgSeed ?? snapshot.format.teamCount
       }
@@ -76,10 +76,11 @@ export function PlayoffOddsLeagueCharts({
       for (const t of chartTeams) {
         const teamRow = bySlug.get(t.slug)
         if (!teamRow) continue
-        last[`whatIf:pts:${t.slug}`] = last[`pts:${t.slug}`]
+        last[`whatIf:ptsAbove500:${t.slug}`] = last[`ptsAbove500:${t.slug}`]
         last[`whatIf:playoffPct:${t.slug}`] = last[`playoffPct:${t.slug}`]
         last[`whatIf:avgSeed:${t.slug}`] = last[`avgSeed:${t.slug}`]
-        whatIfRow[`whatIf:pts:${t.slug}`] = teamRow.pts
+        whatIfRow[`whatIf:ptsAbove500:${t.slug}`] =
+          Math.round((teamRow.pts - 1.5 * teamRow.gp) * 10) / 10
         whatIfRow[`whatIf:playoffPct:${t.slug}`] = teamRow.playoffPct
         whatIfRow[`whatIf:avgSeed:${t.slug}`] = teamRow.avgSeed
       }
@@ -103,8 +104,8 @@ export function PlayoffOddsLeagueCharts({
       {hasHistory ? (
         <div className="grid gap-3 md:grid-cols-2">
           <LeagueChart
-            title="Points"
-            metric="pts"
+            title="Points vs. .500 pace (1.5/GP)"
+            metric="ptsAbove500"
             data={chartData}
             teams={chartTeams}
             highlightedSlug={highlightedSlug}
@@ -228,7 +229,13 @@ function LeagueChart({
   className?: string
 }) {
   const formatValue = (v: number) =>
-    metric === "playoffPct" ? `${v.toFixed(1)}%` : metric === "avgSeed" ? `#${v.toFixed(1)}` : `${v}`
+    metric === "playoffPct"
+      ? `${v.toFixed(1)}%`
+      : metric === "avgSeed"
+        ? `#${v.toFixed(1)}`
+        : v > 0
+          ? `+${v.toFixed(1)}`
+          : v.toFixed(1)
 
   return (
     <figure
@@ -240,10 +247,21 @@ function LeagueChart({
         <ResponsiveContainer width="100%" height="100%">
           <LineChart
             data={data}
-            margin={{ top: 6, right: 10, left: -14, bottom: 0 }}
+            margin={{ top: 6, right: 10, left: metric === "ptsAbove500" ? -10 : -14, bottom: 0 }}
             onMouseLeave={() => onHighlight(null)}
           >
-            <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" strokeOpacity={0.6} />
+            <CartesianGrid
+              strokeDasharray="3 3"
+              stroke="var(--border)"
+              strokeOpacity={0.85}
+              verticalCoordinatesGenerator={({ offset }) => {
+                const count = data.length
+                const left = offset?.left ?? 0
+                const width = offset?.width ?? 0
+                if (count <= 1 || width <= 0) return []
+                return Array.from({ length: count }, (_, idx) => left + (idx / (count - 1)) * width)
+              }}
+            />
             <XAxis
               dataKey="label"
               tick={{ fontSize: 10, fill: "var(--muted-foreground)" }}
@@ -252,14 +270,36 @@ function LeagueChart({
               minTickGap={12}
             />
             <YAxis
-              domain={metric === "playoffPct" ? [0, 100] : metric === "avgSeed" ? [1, teamCount] : [0, "auto"]}
+              domain={
+                metric === "playoffPct"
+                  ? [0, 100]
+                  : metric === "avgSeed"
+                    ? [1, teamCount]
+                    : ["auto", "auto"]
+              }
               reversed={metric === "avgSeed"}
               allowDecimals={false}
               tick={{ fontSize: 10, fill: "var(--muted-foreground)" }}
               tickLine={false}
               axisLine={false}
-              tickFormatter={(v: number) => (metric === "playoffPct" ? `${v}%` : metric === "avgSeed" ? `#${v}` : `${v}`)}
+              tickFormatter={(v: number) =>
+                metric === "playoffPct"
+                  ? `${v}%`
+                  : metric === "avgSeed"
+                    ? `#${v}`
+                    : v > 0
+                      ? `+${v}`
+                      : `${v}`
+              }
             />
+            {metric === "ptsAbove500" && (
+              <ReferenceLine
+                y={0}
+                stroke="var(--muted-foreground)"
+                strokeDasharray="4 4"
+                strokeOpacity={0.55}
+              />
+            )}
             {metric === "avgSeed" && !allTeamsQualify && (
               <ReferenceLine y={playoffSpots + 0.5} stroke="var(--muted-foreground)" strokeDasharray="4 4" strokeOpacity={0.6} />
             )}

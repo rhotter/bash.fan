@@ -7,7 +7,12 @@ import { StandingsTab } from "@/components/standings-tab"
 import { HeadToHeadTab } from "@/components/head-to-head-tab"
 import { PlayoffOddsView } from "@/components/playoff-odds-view"
 import { useBashData, type BashApiData, type PlayoffOddsSnapshot } from "@/lib/hockey-data"
-import { isValidPlayoffOddsMode, type PlayoffOddsMode } from "@/lib/playoff-odds-types"
+import {
+  isValidPlayoffOddsMode,
+  parsePlayoffOddsChartView,
+  type PlayoffOddsChartView,
+  type PlayoffOddsMode,
+} from "@/lib/playoff-odds-types"
 import { cn } from "@/lib/utils"
 import { isLegacyTeamSlug } from "@/lib/team-filters"
 
@@ -41,27 +46,38 @@ export function StandingsContent({
   const paramTeam = searchParams.get("team") || undefined
   const rawMode = searchParams.get("mode")
   const paramMode: PlayoffOddsMode = isValidPlayoffOddsMode(rawMode) ? rawMode : "weighted"
+  const paramChart: PlayoffOddsChartView = parsePlayoffOddsChartView(searchParams.get("chart"))
 
   const [view, setView] = useState<StandingsView>(paramView)
   const [selectedTeam, setSelectedTeam] = useState<string | undefined>(paramTeam)
   const [oddsMode, setOddsMode] = useState<PlayoffOddsMode>(paramMode)
+  const [oddsChart, setOddsChart] = useState<PlayoffOddsChartView>(paramChart)
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([])
 
-  // Sync state when Next.js client navigation updates searchParams (e.g. clicking SiteHeader "Standings" link)
+  // Sync state when Next.js client navigation updates searchParams (e.g. clicking SiteHeader "Standings" link).
+  // Guard oddsMode/oddsChart by paramView === "odds" so leaving the Playoff Odds tab via replaceState
+  // (which strips ?mode and ?chart from the URL) does not wipe the preserved React state before returning.
   useEffect(() => {
     setView(paramView)
     setSelectedTeam(paramTeam)
-    setOddsMode(paramMode)
-  }, [paramView, paramTeam, paramMode])
+    if (paramView === "odds") {
+      setOddsMode(paramMode)
+      setOddsChart(paramChart)
+    }
+  }, [paramView, paramTeam, paramMode, paramChart])
 
   // Listen for browser Back / Forward navigation
   useEffect(() => {
     const onPopState = () => {
       const params = new URLSearchParams(window.location.search)
-      setView(parseViewParam(params.get("view")))
+      const nextView = parseViewParam(params.get("view"))
+      setView(nextView)
       setSelectedTeam(params.get("team") || undefined)
-      const m = params.get("mode")
-      setOddsMode(isValidPlayoffOddsMode(m) ? m : "weighted")
+      if (nextView === "odds") {
+        const m = params.get("mode")
+        setOddsMode(isValidPlayoffOddsMode(m) ? m : "weighted")
+        setOddsChart(parsePlayoffOddsChartView(params.get("chart")))
+      }
     }
     window.addEventListener("popstate", onPopState)
     return () => window.removeEventListener("popstate", onPopState)
@@ -108,6 +124,7 @@ export function StandingsContent({
         params.set("view", "h2h")
         params.set("team", fallback)
         params.delete("mode")
+        params.delete("chart")
         const qs = params.toString()
         window.history.replaceState(null, "", qs ? `/standings?${qs}` : "/standings")
       }
@@ -121,6 +138,7 @@ export function StandingsContent({
       if (nextView === "h2h") {
         params.set("view", "h2h")
         params.delete("mode")
+        params.delete("chart")
         const activeTeam =
           selectedTeam && availableTeams.some((s) => s.slug === selectedTeam)
             ? selectedTeam
@@ -133,17 +151,20 @@ export function StandingsContent({
         params.set("view", "odds")
         if (oddsMode !== "weighted") params.set("mode", oddsMode)
         else params.delete("mode")
+        if (oddsChart === "wheel") params.set("chart", "wheel")
+        else params.delete("chart")
         params.delete("team")
         setSelectedTeam(undefined)
       } else {
         params.delete("view")
         params.delete("team")
         params.delete("mode")
+        params.delete("chart")
       }
       const qs = params.toString()
       window.history.replaceState(null, "", qs ? `/standings?${qs}` : "/standings")
     },
-    [searchParams, selectedTeam, availableTeams, oddsMode]
+    [searchParams, selectedTeam, availableTeams, oddsMode, oddsChart]
   )
 
   const handleTabKeyDown = useCallback(
@@ -169,6 +190,7 @@ export function StandingsContent({
       params.set("view", "h2h")
       params.set("team", slug)
       params.delete("mode")
+      params.delete("chart")
       const qs = params.toString()
       window.history.replaceState(null, "", qs ? `/standings?${qs}` : "/standings")
     },
@@ -176,15 +198,18 @@ export function StandingsContent({
   )
 
   const handleOddsUrlStateChange = useCallback(
-    (next: { mode: PlayoffOddsMode; team?: string }) => {
+    (next: { mode: PlayoffOddsMode; team?: string; chart?: PlayoffOddsChartView }) => {
       setOddsMode(next.mode)
       setSelectedTeam(next.team)
+      if (next.chart) setOddsChart(next.chart)
       const params = new URLSearchParams(searchParams.toString())
       params.set("view", "odds")
       if (next.mode !== "weighted") params.set("mode", next.mode)
       else params.delete("mode")
       if (next.team) params.set("team", next.team)
       else params.delete("team")
+      if (next.chart === "wheel") params.set("chart", "wheel")
+      else params.delete("chart")
       const qs = params.toString()
       window.history.replaceState(null, "", qs ? `/standings?${qs}` : "/standings")
     },
@@ -260,6 +285,7 @@ export function StandingsContent({
             season={season}
             initialMode={oddsMode}
             initialTeam={selectedTeam}
+            initialChart={oddsChart}
             initialData={initialPlayoffOdds}
             onUrlStateChange={handleOddsUrlStateChange}
           />

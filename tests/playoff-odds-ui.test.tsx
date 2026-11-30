@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { computePlayoffOdds } from "@/lib/playoff-odds"
 import { BigGamesSection } from "@/components/big-games-section"
 import { PlayoffOddsMethodology } from "@/components/playoff-odds-methodology"
+import PlayoffOddCalculationsPage from "@/app/about/playoff-odd-calculations/page"
 import { PlayoffOddsTable } from "@/components/playoff-odds-table"
 import { PlayoffOddsView } from "@/components/playoff-odds-view"
 import { StandingsContent } from "@/components/standings-content"
@@ -21,6 +22,7 @@ const searchParamsState = vi.hoisted(() => ({
   view: null as string | null,
   team: null as string | null,
   mode: null as string | null,
+  chart: null as string | null,
 }))
 
 vi.mock("@/lib/cached-page-data", () => ({
@@ -39,6 +41,7 @@ vi.mock("next/navigation", () => ({
     if (searchParamsState.view) params.set("view", searchParamsState.view)
     if (searchParamsState.team) params.set("team", searchParamsState.team)
     if (searchParamsState.mode) params.set("mode", searchParamsState.mode)
+    if (searchParamsState.chart) params.set("chart", searchParamsState.chart)
     return params
   },
   useRouter: () => ({ replace: vi.fn(), prefetch: vi.fn() }),
@@ -188,6 +191,7 @@ describe("PlayoffOddsView & StandingsContent Integration", () => {
     searchParamsState.view = null
     searchParamsState.team = null
     searchParamsState.mode = null
+    searchParamsState.chart = null
   })
 
   afterEach(async () => {
@@ -383,6 +387,7 @@ describe("PlayoffOddsView & StandingsContent Integration", () => {
 
       // League trend chart switches its second chart to "Projected seed" when every team qualifies
       expect(container.textContent).toContain("Projected seed")
+      expect(container.textContent).toContain("Points vs. .500 pace (1.5/GP)")
       expect(container.textContent).not.toContain("Chance will make playoffs")
 
       // Open Kings team view in Fall, then switch to Summer: TeamOddsPanel must fall back
@@ -1068,15 +1073,19 @@ describe("PlayoffOddsView & StandingsContent Integration", () => {
     expect(container.textContent).toContain("Att")
     expect(container.textContent).toContain("Full Str")
     expect(container.textContent).toContain("8.3")
-    expect(container.textContent).toContain("Low")
+    expect(container.textContent).not.toContain("Low")
+    expect(container.textContent).not.toContain("High")
     expect(container.textContent).toContain(".542")
-    expect(container.textContent).toContain("+0.042")
+    expect(container.textContent).not.toContain("+0.042")
     expect(container.textContent).toContain("—")
 
-    const fullStrTooltipCell = Array.from(container.querySelectorAll("td, th")).find((el) =>
-      el.getAttribute("title")?.includes("Full-Strength Rating: projected strength at even headcounts (team = opponent).")
+    const fullStrTooltipCells = Array.from(container.querySelectorAll("td, th")).filter((el) =>
+      el.getAttribute("title")?.includes("Full Str: Attendance adjusted strength. Projected Str assumes even attendance.")
     )
-    expect(fullStrTooltipCell).toBeTruthy()
+    expect(fullStrTooltipCells.length).toBeGreaterThan(0)
+    expect(
+      fullStrTooltipCells.some((el) => el.getAttribute("title")?.includes("Delta vs. Str"))
+    ).toBe(false)
 
     // Sorting Att places null ("—") last in both descending and ascending order
     const attSortBtn = Array.from(container.querySelectorAll("thead button")).find((b) =>
@@ -1117,8 +1126,24 @@ describe("PlayoffOddsView & StandingsContent Integration", () => {
     expect(container.textContent).toContain("50/50:")
     expect(container.textContent).toContain("SCS Classic:")
     expect(container.textContent).toContain("See our full methodology here")
+    expect(container.textContent).toContain("Postseason Bracket & Cup Odds:")
+    expect(container.textContent).toContain("285")
+    expect(container.textContent).toContain("MoneyPuck")
     expect(container.textContent).not.toContain("Attendance impact & full-strength rating")
     expect(container.textContent).not.toContain("Bayesian strength uncertainty:")
+
+    // Full methodology guide includes postseason bracket equations and 285-game empirical BASH playoff evaluation
+    await act(async () => {
+      root.render(<PlayoffOddCalculationsPage />)
+    })
+    expect(container.textContent).toContain("Postseason bracket simulation & Championship Wheel")
+    expect(container.textContent).toContain("285")
+    expect(container.textContent).toContain("62.2%")
+    expect(container.textContent).toContain("61.9%")
+    expect(container.textContent).toContain("13.41")
+    expect(container.textContent).toContain("52.0%")
+    expect(container.textContent).toContain("42.3%")
+    expect(container.textContent).toContain("MoneyPuck")
   })
 
   it("switches to BASH Full-Strength Adj mode, preserves Observed Str, applies What-If Attendance overrides, and ignores net-neutral overrides", async () => {
@@ -1631,6 +1656,585 @@ describe("PlayoffOddsView & StandingsContent Integration", () => {
         await new Promise<void>((r) => { setTimeout(r, 10) })
       })
     } finally {
+      fetchSpy.mockRestore()
+    }
+  })
+
+  it("defaults to Season Trends, switches to Championship Wheel with ?chart=wheel sync, preserves chart across team drill-down, and clicks slices into TeamOddsPanel", async () => {
+    const urlCalls: Array<{ mode: string; team?: string; chart?: string }> = []
+    await act(async () => {
+      root.render(
+        <PlayoffOddsView
+          season="bash-2026-2027"
+          initialData={sampleSnapshot}
+          onUrlStateChange={(next) => urlCalls.push(next)}
+        />
+      )
+    })
+
+    const chartTablist = container.querySelector('[role="tablist"][aria-label="League visualization"]')
+    expect(chartTablist).toBeTruthy()
+    const tabs = Array.from(chartTablist!.querySelectorAll<HTMLButtonElement>('[role="tab"]'))
+    expect(tabs.map((t) => t.textContent?.trim())).toEqual(["Season Trends", "Championship Wheel"])
+    expect(tabs[0].getAttribute("aria-selected")).toBe("true")
+    expect(tabs[1].getAttribute("aria-selected")).toBe("false")
+    expect(container.querySelector("svg[aria-label*='championship probability wheel']")).toBeNull()
+
+    // Switch to Championship Wheel
+    await act(async () => {
+      tabs[1].click()
+    })
+    expect(tabs[1].getAttribute("aria-selected")).toBe("true")
+    expect(urlCalls[urlCalls.length - 1]).toEqual({ mode: "weighted", team: undefined, chart: "wheel" })
+    expect(container.querySelector("svg[aria-label*='championship probability wheel']")).toBeTruthy()
+    expect(container.querySelector('[data-wheel-ring="makePlayoffs"]')).toBeTruthy()
+    expect(container.querySelector('[data-wheel-ring="winCup"]')).toBeTruthy()
+
+    // Clicking a wheel slice drills into TeamOddsPanel while preserving chart: "wheel"
+    const kingsSlice = container.querySelector('[data-wheel-slice="winCup:kings"]') as SVGGElement
+    expect(kingsSlice).toBeTruthy()
+    await act(async () => {
+      kingsSlice.dispatchEvent(new MouseEvent("click", { bubbles: true }))
+    })
+    expect(urlCalls[urlCalls.length - 1]).toEqual({ mode: "weighted", team: "kings", chart: "wheel" })
+    expect(container.textContent).toContain("Projected Seed")
+
+    // Returning to All teams lands back on Championship Wheel
+    const teamsGroup = container.querySelector('[role="group"][aria-label="Teams"]') as HTMLElement
+    const allTeamsBtn = Array.from(teamsGroup.querySelectorAll("button")).find(
+      (b) => b.textContent?.trim() === "All teams"
+    ) as HTMLButtonElement
+    await act(async () => {
+      allTeamsBtn.click()
+    })
+    expect(container.querySelector("svg[aria-label*='championship probability wheel']")).toBeTruthy()
+  })
+
+  it("renders the Make Playoffs 100% outer ring in Summer Championship Wheel", async () => {
+    const summerTeams = ["a", "b", "c", "d", "e", "f"]
+    const summerGames: PlayoffSimGame[] = []
+    let gid = 1
+    for (let i = 0; i < summerTeams.length; i++) {
+      for (let j = i + 1; j < summerTeams.length; j++) {
+        const final = gid <= 6
+        summerGames.push({
+          id: `sg${gid++}`,
+          date: final ? "2026-07-04" : "2026-07-11",
+          time: "10:00am",
+          location: "The Lick",
+          awaySlug: summerTeams[i],
+          awayName: summerTeams[i].toUpperCase(),
+          homeSlug: summerTeams[j],
+          homeName: summerTeams[j].toUpperCase(),
+          awayScore: final ? 6 : null,
+          homeScore: final ? 4 : null,
+          status: final ? "final" : "upcoming",
+          isOvertime: false,
+          hasShootout: false,
+          isForfeit: false,
+        })
+      }
+    }
+    const summerSnap = computePlayoffOdds({
+      seasonId: "2026-summer-wheel-test",
+      seasonName: "2026 Summer",
+      seasonType: "summer",
+      seasonStatus: "active",
+      configuredPlayoffTeams: 6,
+      games: summerGames,
+      mode: "weighted",
+      iterations: 2_000,
+    })
+
+    await act(async () => {
+      root.render(
+        <PlayoffOddsView
+          season="2026-summer-wheel-test"
+          initialChart="wheel"
+          initialData={summerSnap}
+        />
+      )
+    })
+
+    const outerRing = container.querySelector('[data-wheel-ring="makePlayoffs"]')
+    expect(outerRing).toBeTruthy()
+    expect(outerRing!.querySelectorAll('[data-wheel-slice^="makePlayoffs:"]').length).toBe(6)
+    expect(container.querySelector('[data-wheel-ring="makeSemis"]')).toBeTruthy()
+    expect(container.querySelector('[data-wheel-ring="makeFinals"]')).toBeTruthy()
+    expect(container.querySelector('[data-wheel-ring="winCup"]')).toBeTruthy()
+    expect(container.textContent).toContain("100%")
+  })
+
+  it("clears ?chart=wheel when leaving Playoff Odds tab in StandingsContent and preserves it on return", async () => {
+    searchParamsState.view = "odds"
+    searchParamsState.chart = "wheel"
+    const replaceSpy = vi.spyOn(window.history, "replaceState")
+    try {
+      const dummyStanding: Standing = {
+        slug: "kings",
+        team: "Kings",
+        gp: 2,
+        w: 2,
+        otw: 0,
+        l: 0,
+        otl: 0,
+        gf: 10,
+        ga: 5,
+        gd: 5,
+        pts: 6,
+      }
+      const dummyGames: BashGame[] = []
+      await act(async () => {
+        root.render(
+          <StandingsContent
+            initialData={{ standings: [dummyStanding], games: dummyGames, lastUpdated: new Date().toISOString() }}
+            initialPlayoffOdds={sampleSnapshot}
+          />
+        )
+      })
+
+      expect(container.querySelector("svg[aria-label*='championship probability wheel']")).toBeTruthy()
+
+      const standingsTab = container.querySelector("#standings-tab-standings") as HTMLButtonElement
+      await act(async () => {
+        standingsTab.click()
+      })
+      const lastStandingsUrl = String(replaceSpy.mock.calls[replaceSpy.mock.calls.length - 1]?.[2] ?? "")
+      expect(lastStandingsUrl).not.toContain("chart=")
+
+      const oddsTab = container.querySelector("#standings-tab-odds") as HTMLButtonElement
+      await act(async () => {
+        oddsTab.click()
+      })
+      const lastOddsUrl = String(replaceSpy.mock.calls[replaceSpy.mock.calls.length - 1]?.[2] ?? "")
+      expect(lastOddsUrl).toContain("chart=wheel")
+    } finally {
+      replaceSpy.mockRestore()
+    }
+  })
+
+  it("renders sortable Cup % in PlayoffOddsTable Summary (without Semis/Finals cols), Won pill, <0.1%, and legacy fallback on Wheel", async () => {
+    const customSnapshot: PlayoffOddsSnapshot = {
+      ...sampleSnapshot,
+      championSlug: "kings",
+      teams: sampleSnapshot.teams.map((t, i) => ({
+        ...t,
+        winCupPct: t.slug === "kings" ? 100 : i === 1 ? 0.04 : i === 2 ? 12.34 : 0,
+      })),
+    }
+
+    await act(async () => {
+      root.render(
+        <PlayoffOddsTable
+          snapshot={customSnapshot}
+          selectedTeamSlug={null}
+          onSelectTeam={() => {}}
+        />
+      )
+    })
+
+    // Header has Cup % inside Summary, and NO Semis % or Finals % columns
+    const headerTexts = Array.from(container.querySelectorAll("thead th")).map((th) => th.textContent?.trim() ?? "")
+    expect(headerTexts).toContain("Cup %")
+    expect(headerTexts.some((t) => /semis/i.test(t))).toBe(false)
+    expect(headerTexts.some((t) => /finals/i.test(t))).toBe(false)
+
+    // Summary colSpans updated to 5 (mobile) and 6 (desktop)
+    const summaryHeaders = Array.from(container.querySelectorAll("thead th")).filter(
+      (th) => th.textContent?.trim() === "Summary"
+    )
+    expect(summaryHeaders.map((th) => Number(th.getAttribute("colspan"))).sort()).toEqual([5, 6])
+
+    // Won pill, <0.1%, and 12.3% rendered
+    expect(container.textContent).toContain("Won")
+    expect(container.textContent).toContain("<0.1%")
+    expect(container.textContent).toContain("12.3%")
+
+    // Sorting by Cup % works
+    const cupSortBtn = Array.from(container.querySelectorAll("thead button")).find(
+      (b) => b.textContent?.trim() === "Cup %"
+    ) as HTMLButtonElement
+    expect(cupSortBtn).toBeTruthy()
+    await act(async () => {
+      cupSortBtn.click()
+    })
+    const firstRowText = container.querySelector("tbody tr")?.textContent ?? ""
+    expect(firstRowText).toContain("Kings")
+
+    // Legacy pre-v7 snapshot missing playoffRounds / roundPcts / winCupPct renders wheel fallback cleanly
+    const legacySnap: PlayoffOddsSnapshot = {
+      ...sampleSnapshot,
+      seasonId: "legacy-pre-v7-season",
+      playoffRounds: undefined,
+      championSlug: undefined,
+      teams: sampleSnapshot.teams.map((t) => ({
+        ...t,
+        roundPcts: undefined,
+        winCupPct: undefined,
+      })),
+    }
+    await act(async () => {
+      root.render(
+        <PlayoffOddsView season="legacy-pre-v7-season" initialChart="wheel" initialData={legacySnap} />
+      )
+    })
+    expect(container.textContent).toContain("Championship wheel is unavailable for this season snapshot.")
+    expect(container.textContent).not.toContain("NaN")
+  })
+
+  it("keeps desktop Championship odds list mounted on row hover/focus and lets View team button click succeed after focusing a wheel slice", async () => {
+    await act(async () => {
+      root.render(
+        <PlayoffOddsView season="bash-2026-2027" initialChart="wheel" initialData={sampleSnapshot} />
+      )
+    })
+
+    // Focus/hover a row in the desktop Championship odds list: list must stay mounted (not unmount under pointer/focus)
+    const desktopList = container.querySelector('[data-wheel-desktop-list]') as HTMLElement
+    expect(desktopList).toBeTruthy()
+    const listButtonsBefore = Array.from(desktopList.querySelectorAll("button"))
+    expect(listButtonsBefore.length).toBe(4)
+
+    await act(async () => {
+      listButtonsBefore[0].dispatchEvent(new FocusEvent("focusin", { bubbles: true }))
+    })
+    // List stays mounted with all 4 team rows AND focused breakdown card is visible
+    expect(container.querySelector('[data-wheel-desktop-list]')?.querySelectorAll("button").length).toBe(4)
+    expect(container.textContent).toContain("View team breakdown")
+
+    // Focusing an SVG slice then blurring it to click "View team" must NOT unmount the button before onClick fires
+    const kingsSlice = container.querySelector('[data-wheel-slice="winCup:kings"]') as SVGGElement
+    await act(async () => {
+      kingsSlice.dispatchEvent(new FocusEvent("focusin", { bubbles: true }))
+    })
+    const viewTeamBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("View team breakdown")
+    ) as HTMLButtonElement
+    expect(viewTeamBtn).toBeTruthy()
+    await act(async () => {
+      kingsSlice.dispatchEvent(new FocusEvent("focusout", { bubbles: true }))
+    })
+    // Button must STILL be mounted after slice blur so clicking it drills into TeamOddsPanel
+    const stillMountedBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("View team breakdown")
+    ) as HTMLButtonElement
+    expect(stillMountedBtn).toBeTruthy()
+    await act(async () => {
+      stillMountedBtn.click()
+    })
+    expect(container.textContent).toContain("Projected Seed")
+  })
+
+  it("shows a MoneyPuck-style floating slice odds callout on slice hover/focus and dismisses it on Escape or team-list focus", async () => {
+    await act(async () => {
+      root.render(
+        <PlayoffOddsView season="bash-2026-2027" initialChart="wheel" initialData={sampleSnapshot} />
+      )
+    })
+
+    // No slice callout shown before hovering/focusing a slice
+    expect(container.querySelector("[data-wheel-slice-tooltip]")).toBeNull()
+
+    // Focus/hover Kings Win Cup slice -> callout appears with team + round + exact percentage
+    const kingsCupSlice = container.querySelector('[data-wheel-slice="winCup:kings"]') as SVGGElement
+    expect(kingsCupSlice).toBeTruthy()
+    await act(async () => {
+      kingsCupSlice.dispatchEvent(new FocusEvent("focusin", { bubbles: true }))
+    })
+    const kingsTeam = sampleSnapshot.teams.find((t) => t.slug === "kings")!
+    const yetisTeam = sampleSnapshot.teams.find((t) => t.slug === "yetis")!
+    const cupTooltip = container.querySelector('[data-wheel-slice-tooltip="winCup:kings"]') as HTMLElement
+    expect(cupTooltip).toBeTruthy()
+    expect(cupTooltip.textContent).toContain("Odds Kings win BASH Cup:")
+    expect(cupTooltip.textContent).toContain(`${(kingsTeam.winCupPct ?? 0).toFixed(1)}%`)
+
+    // Moving to Yetis Make Playoffs slice immediately updates the callout
+    const yetisPoSlice = container.querySelector('[data-wheel-slice="makePlayoffs:yetis"]') as SVGGElement
+    expect(yetisPoSlice).toBeTruthy()
+    await act(async () => {
+      yetisPoSlice.dispatchEvent(new FocusEvent("focusin", { bubbles: true }))
+    })
+    const poTooltip = container.querySelector('[data-wheel-slice-tooltip="makePlayoffs:yetis"]') as HTMLElement
+    expect(poTooltip).toBeTruthy()
+    expect(poTooltip.textContent).toContain("Odds Yetis make playoffs:")
+    expect(poTooltip.textContent).toContain(`${(yetisTeam.roundPcts?.makePlayoffs ?? 0).toFixed(1)}%`)
+
+    // Pressing Escape dismisses the slice callout (WCAG 1.4.13)
+    const wheelSection = container.querySelector('section[aria-label="Championship probability wheel"]') as HTMLElement
+    await act(async () => {
+      wheelSection.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
+    })
+    expect(container.querySelector("[data-wheel-slice-tooltip]")).toBeNull()
+
+    // Focusing a slice then focusing a team row in the desktop list clears the slice callout
+    await act(async () => {
+      kingsCupSlice.dispatchEvent(new FocusEvent("focusin", { bubbles: true }))
+    })
+    expect(container.querySelector('[data-wheel-slice-tooltip="winCup:kings"]')).toBeTruthy()
+    const firstListBtn = container.querySelector('[data-wheel-desktop-list] button') as HTMLButtonElement
+    await act(async () => {
+      firstListBtn.dispatchEvent(new FocusEvent("focusin", { bubbles: true }))
+    })
+    expect(container.querySelector("[data-wheel-slice-tooltip]")).toBeNull()
+
+    // Mobile focus strip renders a close (X) button instead of "View team" and clears selection on click
+    const clearBtn = container.querySelector('button[aria-label^="Clear "]') as HTMLButtonElement
+    expect(clearBtn).toBeTruthy()
+    await act(async () => {
+      clearBtn.click()
+    })
+    expect(container.querySelector('button[aria-label^="Clear "]')).toBeNull()
+  })
+
+  it("handles completed champion wheel, document Escape on mouse hover, touch tap/pointercancel recovery, Wheel What-If, and reactive StandingsContent searchParams sync", async () => {
+    // 1. Completed champion wheel: center shows Won / Champion, tooltip uses w-max and completed champion copy
+    const completedChampSnap: PlayoffOddsSnapshot = {
+      ...sampleSnapshot,
+      seasonId: "completed-champ-wheel-test",
+      seasonStatus: "completed",
+      gamesRemaining: 0,
+      championSlug: "kings",
+      teams: sampleSnapshot.teams.map((t) => ({
+        ...t,
+        winCupPct: t.slug === "kings" ? 100 : 0,
+        roundPcts: {
+          makePlayoffs: t.slug === "kings" || t.slug === "yetis" ? 100 : 0,
+          winCup: t.slug === "kings" ? 100 : 0,
+        },
+      })),
+    }
+    await act(async () => {
+      root.render(
+        <PlayoffOddsView
+          season="completed-champ-wheel-test"
+          initialChart="wheel"
+          initialData={completedChampSnap}
+        />
+      )
+    })
+    expect(container.textContent).toContain("Champion")
+    expect(container.textContent).toContain("Won")
+
+    // Mouse hover slice -> callout appears with w-max & champion copy, and document-level Escape dismisses it even with focus outside section
+    const champCupSlice = container.querySelector('[data-wheel-slice="winCup:kings"]') as SVGGElement
+    await act(async () => {
+      const enterEvt = new MouseEvent("pointerover", { bubbles: true })
+      Object.defineProperty(enterEvt, "pointerType", { value: "mouse" })
+      champCupSlice.dispatchEvent(enterEvt)
+    })
+    const champTooltip = container.querySelector('[data-wheel-slice-tooltip="winCup:kings"]') as HTMLElement
+    expect(champTooltip).toBeTruthy()
+    expect(champTooltip.className).toContain("w-max")
+    expect(champTooltip.textContent).toContain("Kings won the BASH Cup:")
+    expect(champTooltip.textContent).toContain("100%")
+
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
+    })
+    expect(container.querySelector("[data-wheel-slice-tooltip]")).toBeNull()
+
+    // 2. Touch tap-to-toggle + pointercancel recovery on active wheel
+    await act(async () => {
+      root.render(
+        <PlayoffOddsView season="bash-2026-2027" initialChart="wheel" initialData={sampleSnapshot} />
+      )
+    })
+    const activeCupSlice = container.querySelector('[data-wheel-slice="winCup:kings"]') as SVGGElement
+    const wheelSvg = container.querySelector('svg[role="group"]') as SVGSVGElement
+    expect(wheelSvg).toBeTruthy()
+    expect(activeCupSlice.getAttribute("class")).toContain("focus-visible")
+
+    // Touch tap opens slice callout without drilling into TeamOddsPanel
+    await act(async () => {
+      const pd = new MouseEvent("pointerdown", { bubbles: true })
+      Object.defineProperty(pd, "pointerType", { value: "touch" })
+      activeCupSlice.dispatchEvent(pd)
+      activeCupSlice.dispatchEvent(new FocusEvent("focusin", { bubbles: true }))
+      activeCupSlice.dispatchEvent(new MouseEvent("click", { bubbles: true }))
+    })
+    expect(container.querySelector('[data-wheel-slice-tooltip="winCup:kings"]')).toBeTruthy()
+    expect(container.textContent).not.toContain("Projected Seed")
+
+    // Hovering a different team in PlayoffOddsTable then returning to Kings must NOT resurrect stale slice callout
+    const tableRows = Array.from(container.querySelectorAll<HTMLTableRowElement>("tbody tr"))
+    const yetisRow = tableRows.find((r) => r.textContent?.includes("Yetis"))!
+    const kingsRow = tableRows.find((r) => r.textContent?.includes("Kings"))!
+    await act(async () => {
+      yetisRow.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }))
+    })
+    expect(container.querySelector("[data-wheel-slice-tooltip]")).toBeNull()
+    await act(async () => {
+      kingsRow.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }))
+    })
+    expect(container.querySelector("[data-wheel-slice-tooltip]")).toBeNull()
+    await act(async () => {
+      kingsRow.dispatchEvent(new MouseEvent("mouseout", { bubbles: true }))
+    })
+
+    // Re-tap to open then second touch tap on same slice toggles callout off
+    await act(async () => {
+      const pd = new MouseEvent("pointerdown", { bubbles: true })
+      Object.defineProperty(pd, "pointerType", { value: "touch" })
+      activeCupSlice.dispatchEvent(pd)
+      activeCupSlice.dispatchEvent(new MouseEvent("click", { bubbles: true }))
+    })
+    expect(container.querySelector('[data-wheel-slice-tooltip="winCup:kings"]')).toBeTruthy()
+    await act(async () => {
+      const pd = new MouseEvent("pointerdown", { bubbles: true })
+      Object.defineProperty(pd, "pointerType", { value: "touch" })
+      activeCupSlice.dispatchEvent(pd)
+      activeCupSlice.dispatchEvent(new MouseEvent("click", { bubbles: true }))
+    })
+    expect(container.querySelector("[data-wheel-slice-tooltip]")).toBeNull()
+
+    // Abandoned touch followed by pointercancel must NOT block subsequent keyboard focusin
+    await act(async () => {
+      const pd = new MouseEvent("pointerdown", { bubbles: true })
+      Object.defineProperty(pd, "pointerType", { value: "touch" })
+      activeCupSlice.dispatchEvent(pd)
+      wheelSvg.dispatchEvent(new Event("pointercancel", { bubbles: true }))
+    })
+    await act(async () => {
+      activeCupSlice.dispatchEvent(new FocusEvent("focusin", { bubbles: true }))
+    })
+    expect(container.querySelector('[data-wheel-slice-tooltip="winCup:kings"]')).toBeTruthy()
+
+    // 3. Active What-If with Wheel view preserves clock order and shows What-If note
+    const regButtons = Array.from(container.querySelectorAll("article button")).filter(
+      (b) => b.textContent?.trim() === "Reg"
+    ) as HTMLButtonElement[]
+    expect(regButtons.length).toBeGreaterThan(0)
+    await act(async () => {
+      regButtons[0].click()
+    })
+    expect(container.textContent).toContain("Reflects active What-If scenario.")
+    expect(container.querySelector('[data-wheel-ring="winCup"]')).toBeTruthy()
+
+    // 4. StandingsContent preserves oddsChart="wheel" when Next.js updates searchParams on tab leave
+    searchParamsState.season = "bash-2026-2027"
+    searchParamsState.view = "odds"
+    searchParamsState.chart = "wheel"
+    searchParamsState.mode = "classic"
+    const replaceStateSpy = vi.spyOn(window.history, "replaceState")
+    const mockApiData = {
+      games: [] as BashGame[],
+      standings: [
+        {
+          slug: "kings",
+          team: "Kings",
+          gp: 2,
+          w: 2,
+          otw: 0,
+          l: 0,
+          otl: 0,
+          gf: 10,
+          ga: 4,
+          gd: 6,
+          pts: 6,
+        },
+      ] as Standing[],
+      lastUpdated: "2026-11-29T00:00:00Z",
+    }
+    try {
+      await act(async () => {
+        root.render(
+          <StandingsContent initialData={mockApiData} initialPlayoffOdds={sampleSnapshot} />
+        )
+      })
+      const tabs = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="tab"]'))
+      const standingsTab = tabs.find((t) => t.textContent?.trim() === "Standings")!
+      const oddsTab = tabs.find((t) => t.textContent?.trim() === "Playoff Odds")!
+
+      // Leave Playoff Odds tab AND simulate Next.js App Router updating useSearchParams to strip chart/mode
+      await act(async () => {
+        standingsTab.click()
+      })
+      searchParamsState.view = null
+      searchParamsState.chart = null
+      searchParamsState.mode = null
+      await act(async () => {
+        root.render(
+          <StandingsContent initialData={mockApiData} initialPlayoffOdds={sampleSnapshot} />
+        )
+      })
+
+      // Return to Playoff Odds tab: preserved oddsChart="wheel" & oddsMode="classic" must restore!
+      await act(async () => {
+        oddsTab.click()
+      })
+      const lastUrl = String(replaceStateSpy.mock.calls.at(-1)?.[2] ?? "")
+      expect(lastUrl).toContain("view=odds")
+      expect(lastUrl).toContain("chart=wheel")
+      expect(lastUrl).toContain("mode=classic")
+    } finally {
+      replaceStateSpy.mockRestore()
+    }
+  })
+
+  it("downloads a standalone SVG of the Championship Wheel with resolved theme colors and inlined logos", async () => {
+    await act(async () => {
+      root.render(
+        <PlayoffOddsView season="bash-2026-2027" initialChart="wheel" initialData={sampleSnapshot} />
+      )
+    })
+
+    const downloadBtn = container.querySelector(
+      'button[aria-label="Download Championship Wheel SVG"]'
+    ) as HTMLButtonElement
+    expect(downloadBtn).toBeTruthy()
+
+    let capturedBlob: Blob | null = null
+    let capturedDownloadName = ""
+    const origCreateObjectURL = URL.createObjectURL
+    const origRevokeObjectURL = URL.revokeObjectURL
+    const createUrlSpy = vi.fn((blob: Blob) => {
+      capturedBlob = blob
+      return "blob:wheel-svg-test"
+    })
+    const revokeUrlSpy = vi.fn()
+    URL.createObjectURL = createUrlSpy
+    URL.revokeObjectURL = revokeUrlSpy
+
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(new Uint8Array([137, 80, 78, 71]), {
+        status: 200,
+        headers: { "Content-Type": "image/png" },
+      })
+    )
+    const origClick = HTMLAnchorElement.prototype.click
+    const anchorClickSpy = vi.fn(function (this: HTMLAnchorElement) {
+      capturedDownloadName = this.download
+    })
+    HTMLAnchorElement.prototype.click = anchorClickSpy
+
+    try {
+      await act(async () => {
+        downloadBtn.click()
+        await new Promise<void>((r) => {
+          setTimeout(r, 20)
+        })
+      })
+
+      expect(createUrlSpy).toHaveBeenCalledTimes(1)
+      expect(anchorClickSpy).toHaveBeenCalledTimes(1)
+      expect(capturedDownloadName).toBe("bash-championship-wheel-bash-2026-2027.svg")
+      expect(capturedBlob).toBeTruthy()
+
+      const svgText = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader()
+        reader.onload = () => resolve(String(reader.result ?? ""))
+        reader.onerror = () => reject(reader.error)
+        reader.readAsText(capturedBlob!)
+      })
+      expect(svgText).toContain('xmlns="http://www.w3.org/2000/svg"')
+      expect(svgText).toContain('viewBox="0 0 720 720"')
+      expect(svgText).toContain(".team-logo-artwork")
+      expect(svgText).not.toContain("var(--")
+      expect(svgText).toContain("data:image/png;base64,")
+    } finally {
+      URL.createObjectURL = origCreateObjectURL
+      URL.revokeObjectURL = origRevokeObjectURL
+      HTMLAnchorElement.prototype.click = origClick
       fetchSpy.mockRestore()
     }
   })

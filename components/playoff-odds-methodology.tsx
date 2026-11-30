@@ -147,6 +147,14 @@ export function PlayoffOddsMethodology({ snapshot }: { snapshot: PlayoffOddsSnap
                 over points and ROW; unverified extremes display as{" "}
                 <span className="tabular-nums">&gt;99.9%</span> or <span className="tabular-nums">&lt;0.1%</span>.
               </li>
+              <li>
+                <span className="font-medium text-foreground">Postseason Bracket &amp; Cup Odds:</span> After resolving
+                regular-season seeds in each run, an isolated random stream plays out the playoff bracket via Log5 (zero
+                home-rink edge, sudden-death playoff OT with no shootouts per Rule 411(b)) — Best-of-3 Semis/Finals (
+                <code className="rounded bg-muted px-1 py-0.5 text-[11px]">p²(3 − 2p)</code>) and 1-game 4v5 Play-In in
+                Fall, or single-elimination in Summer — locking in real playoff series results as games finish. Across
+                285 historical BASH playoff games, BASH Weighted achieves 62.2% Fall / 61.9% Summer accuracy.
+              </li>
             </ul>
           </div>
         </div>
@@ -158,8 +166,8 @@ export function PlayoffOddsMethodology({ snapshot }: { snapshot: PlayoffOddsSnap
             &lt; 500 simulated seasons). Team &ldquo;What If&rdquo; finish rows with &lt; 250 simulated seasons are marked{" "}
             <span className="font-medium text-foreground">*</span>, and win-out/lose-out tail rows use an isolated
             1,000-run tail probe so extreme scenarios never distort main playoff probabilities. Methodology inspired by
-            Ken Roberts (Sports Club Stats), Alan Ryder (<em>Win Probabilities</em> / PythagenPuck), and Tom Tippett
-            (Log5).
+            Ken Roberts (Sports Club Stats), Alan Ryder (<em>Win Probabilities</em> / PythagenPuck), Tom Tippett
+            (Log5), and Peter Tanner (MoneyPuck&apos;s concentric playoff odds wheel).
           </p>
           <p className="pt-1">
             <Link

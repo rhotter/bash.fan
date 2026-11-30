@@ -7,9 +7,12 @@ import type {
   BigGameOutcomeKey,
   CalibrationProfile,
   GameAttendanceOverride,
+  PlayoffBracketGame,
   PlayoffFormat,
   PlayoffOddsMode,
   PlayoffOddsSnapshot,
+  PlayoffRoundDescriptor,
+  PlayoffRoundKey,
   PlayoffSimGame,
   SeasonKind,
   TeamLastGame,
@@ -20,6 +23,7 @@ import type {
 } from "@/lib/playoff-odds-types"
 import { isLegacyTeamSlug } from "@/lib/team-filters"
 import { compareGamesChronological } from "@/lib/format-time"
+import { normalizeRound, type CanonicalRound } from "@/lib/playoff-bracket-utils"
 
 export const DEFAULT_ITERATIONS = 100_000
 export const CLIENT_WHATIF_ITERATIONS = 20_000
@@ -199,6 +203,780 @@ export function resolvePlayoffFormat(opts: {
     hasPlayIn,
     allTeamsQualify,
   }
+}
+
+export interface ResolvedBracketPlan {
+  rounds: PlayoffRoundDescriptor[]
+  playInWinsNeeded: number
+  qfWinsNeeded: number
+  semiWinsNeeded: number
+  finalWinsNeeded: number
+}
+
+/**
+ * Resolves the postseason ring descriptors (outermost -> innermost) and per-round
+ * series win thresholds for a season. Always keeps the outer `Make Playoffs` ring
+ * (including Summer League, where all teams qualify).
+ */
+export function resolveBracketPlan(
+  format: PlayoffFormat,
+  seasonType: SeasonKind,
+  playoffGames?: ReadonlyArray<PlayoffBracketGame>
+): ResolvedBracketPlan {
+  const defaultSemi = seasonType === "fall" ? 2 : 1
+  const defaultFinal = seasonType === "fall" ? 2 : 1
+
+  if (format.teamCount < 2 || format.playoffSpots < 2) {
+    return {
+      rounds: [],
+      playInWinsNeeded: 1,
+      qfWinsNeeded: 1,
+      semiWinsNeeded: defaultSemi,
+      finalWinsNeeded: defaultFinal,
+    }
+  }
+
+  const rounds: PlayoffRoundDescriptor[] = [
+    {
+      key: "makePlayoffs",
+      label: "Make Playoffs",
+      shortLabel: "Playoffs",
+      slots: format.playoffSpots,
+    },
+  ]
+  if (format.playoffSpots >= 5) {
+    rounds.push({
+      key: "makeSemis",
+      label: "Make Semis",
+      shortLabel: "Semis",
+      slots: 4,
+    })
+  }
+  if (format.playoffSpots >= 3) {
+    rounds.push({
+      key: "makeFinals",
+      label: "Make Finals",
+      shortLabel: "Finals",
+      slots: 2,
+    })
+  }
+  rounds.push({
+    key: "winCup",
+    label: "Win Cup",
+    shortLabel: "Win Cup",
+    slots: 1,
+  })
+
+  let playInWinsNeeded = 1
+  let qfWinsNeeded = 1
+  let semiWinsNeeded = defaultSemi
+  let finalWinsNeeded = defaultFinal
+
+  if (playoffGames && playoffGames.length > 0) {
+    const byRoundSeries = new Map<
+      CanonicalRound,
+      Map<string, { count: number; maxGameNum: number; finals: number }>
+    >()
+    for (const g of playoffGames) {
+      const round = normalizeRound(g.bracketRound)
+      if (!round || !g.seriesId) continue
+      let sMap = byRoundSeries.get(round)
+      if (!sMap) {
+        sMap = new Map()
+        byRoundSeries.set(round, sMap)
+      }
+      const entry = sMap.get(g.seriesId) ?? { count: 0, maxGameNum: 0, finals: 0 }
+      entry.count += 1
+      if (typeof g.seriesGameNumber === "number" && Number.isFinite(g.seriesGameNumber)) {
+        entry.maxGameNum = Math.max(entry.maxGameNum, g.seriesGameNumber)
+      }
+      if (g.status === "final") entry.finals += 1
+      sMap.set(g.seriesId, entry)
+    }
+
+    const inferRoundWins = (round: CanonicalRound, fallback: number): number => {
+      const sMap = byRoundSeries.get(round)
+      if (!sMap || sMap.size === 0) return fallback
+      let maxSeriesLen = 0
+      let totalFinals = 0
+      for (const entry of sMap.values()) {
+        maxSeriesLen = Math.max(maxSeriesLen, entry.count, entry.maxGameNum)
+        totalFinals += entry.finals
+      }
+      if (maxSeriesLen <= 0) return fallback
+      // Guard: if an admin has only scheduled Game 1 of an upcoming Fall Bo3 semifinal/final,
+      // preserve Fall's Rule 412 Best-of-3 default instead of collapsing to single elimination.
+      if (
+        seasonType === "fall" &&
+        (round === "semifinal" || round === "final") &&
+        maxSeriesLen === 1 &&
+        totalFinals === 0
+      ) {
+        return fallback
+      }
+      return Math.max(1, Math.floor(maxSeriesLen / 2) + 1)
+    }
+
+    playInWinsNeeded = inferRoundWins("play-in", playInWinsNeeded)
+    qfWinsNeeded = inferRoundWins("quarterfinal", qfWinsNeeded)
+    semiWinsNeeded = inferRoundWins("semifinal", semiWinsNeeded)
+    finalWinsNeeded = inferRoundWins("final", finalWinsNeeded)
+  }
+
+  return {
+    rounds,
+    playInWinsNeeded,
+    qfWinsNeeded,
+    semiWinsNeeded,
+    finalWinsNeeded,
+  }
+}
+
+/**
+ * Simulates a single playoff series (zero home-rink advantage, sudden-death OT per Rule 411(b)).
+ * Uses closed-form Bo3 probability `p^2(3 - 2p)` when starting 0-0 for maximum hot-loop speed.
+ */
+function simSeries(
+  teamA: number,
+  teamB: number,
+  winsNeeded: number,
+  teamStrength: ArrayLike<number>,
+  rng: () => number,
+  winsA = 0,
+  winsB = 0
+): number {
+  if (winsA >= winsNeeded) return teamA
+  if (winsB >= winsNeeded) return teamB
+  const pA = log5(teamStrength[teamA], teamStrength[teamB])
+  if (winsA === 0 && winsB === 0) {
+    if (winsNeeded === 1) return rng() < pA ? teamA : teamB
+    if (winsNeeded === 2) {
+      const pSeriesA = pA * pA * (3 - 2 * pA)
+      return rng() < pSeriesA ? teamA : teamB
+    }
+  }
+  let a = winsA
+  let b = winsB
+  while (a < winsNeeded && b < winsNeeded) {
+    if (rng() < pA) a++
+    else b++
+  }
+  return a >= winsNeeded ? teamA : teamB
+}
+
+/**
+ * Simulates one realization of the seeded BASH postseason bracket from Rule 213 `order[0..T-1]`
+ * and increments `semiHits`, `finalHits`, and `cupHits` in place (zero allocations).
+ */
+function simulateSeededBracket(
+  order: ArrayLike<number>,
+  playoffSpots: number,
+  plan: ResolvedBracketPlan,
+  teamStrength: ArrayLike<number>,
+  rng: () => number,
+  semiHits: Int32Array,
+  finalHits: Int32Array,
+  cupHits: Int32Array
+): void {
+  if (playoffSpots < 2) return
+
+  if (playoffSpots === 2) {
+    const champ = simSeries(order[0], order[1], plan.finalWinsNeeded, teamStrength, rng)
+    cupHits[champ]++
+    return
+  }
+
+  if (playoffSpots === 3) {
+    const sfWinner = simSeries(order[1], order[2], plan.semiWinsNeeded, teamStrength, rng)
+    finalHits[order[0]]++
+    finalHits[sfWinner]++
+    const champ = simSeries(order[0], sfWinner, plan.finalWinsNeeded, teamStrength, rng)
+    cupHits[champ]++
+    return
+  }
+
+  if (playoffSpots === 4) {
+    const sfA = simSeries(order[0], order[3], plan.semiWinsNeeded, teamStrength, rng)
+    const sfB = simSeries(order[1], order[2], plan.semiWinsNeeded, teamStrength, rng)
+    finalHits[sfA]++
+    finalHits[sfB]++
+    const champ = simSeries(sfA, sfB, plan.finalWinsNeeded, teamStrength, rng)
+    cupHits[champ]++
+    return
+  }
+
+  if (playoffSpots === 5) {
+    const piWinner = simSeries(order[3], order[4], plan.playInWinsNeeded, teamStrength, rng)
+    semiHits[order[0]]++
+    semiHits[order[1]]++
+    semiHits[order[2]]++
+    semiHits[piWinner]++
+    const sfA = simSeries(order[0], piWinner, plan.semiWinsNeeded, teamStrength, rng)
+    const sfB = simSeries(order[1], order[2], plan.semiWinsNeeded, teamStrength, rng)
+    finalHits[sfA]++
+    finalHits[sfB]++
+    const champ = simSeries(sfA, sfB, plan.finalWinsNeeded, teamStrength, rng)
+    cupHits[champ]++
+    return
+  }
+
+  if (playoffSpots === 6) {
+    const qfB = simSeries(order[3], order[4], plan.qfWinsNeeded, teamStrength, rng)
+    const qfD = simSeries(order[2], order[5], plan.qfWinsNeeded, teamStrength, rng)
+    semiHits[order[0]]++
+    semiHits[order[1]]++
+    semiHits[qfB]++
+    semiHits[qfD]++
+    const sfA = simSeries(order[0], qfB, plan.semiWinsNeeded, teamStrength, rng)
+    const sfB = simSeries(order[1], qfD, plan.semiWinsNeeded, teamStrength, rng)
+    finalHits[sfA]++
+    finalHits[sfB]++
+    const champ = simSeries(sfA, sfB, plan.finalWinsNeeded, teamStrength, rng)
+    cupHits[champ]++
+    return
+  }
+
+  if (playoffSpots === 7) {
+    const piWinner = simSeries(order[5], order[6], plan.playInWinsNeeded, teamStrength, rng)
+    const qfB = simSeries(order[3], order[4], plan.qfWinsNeeded, teamStrength, rng)
+    const qfD = simSeries(order[2], piWinner, plan.qfWinsNeeded, teamStrength, rng)
+    semiHits[order[0]]++
+    semiHits[order[1]]++
+    semiHits[qfB]++
+    semiHits[qfD]++
+    const sfA = simSeries(order[0], qfB, plan.semiWinsNeeded, teamStrength, rng)
+    const sfB = simSeries(order[1], qfD, plan.semiWinsNeeded, teamStrength, rng)
+    finalHits[sfA]++
+    finalHits[sfB]++
+    const champ = simSeries(sfA, sfB, plan.finalWinsNeeded, teamStrength, rng)
+    cupHits[champ]++
+    return
+  }
+
+  // 8+ teams: standard 8-team quarterfinals (#1v#8, #4v#5, #2v#7, #3v#6) -> semis -> final
+  const qfA = simSeries(order[0], order[7], plan.qfWinsNeeded, teamStrength, rng)
+  const qfB = simSeries(order[3], order[4], plan.qfWinsNeeded, teamStrength, rng)
+  const qfC = simSeries(order[1], order[6], plan.qfWinsNeeded, teamStrength, rng)
+  const qfD = simSeries(order[2], order[5], plan.qfWinsNeeded, teamStrength, rng)
+  semiHits[qfA]++
+  semiHits[qfB]++
+  semiHits[qfC]++
+  semiHits[qfD]++
+  const sfA = simSeries(qfA, qfB, plan.semiWinsNeeded, teamStrength, rng)
+  const sfB = simSeries(qfC, qfD, plan.semiWinsNeeded, teamStrength, rng)
+  finalHits[sfA]++
+  finalHits[sfB]++
+  const champ = simSeries(sfA, sfB, plan.finalWinsNeeded, teamStrength, rng)
+  cupHits[champ]++
+}
+
+interface ParsedBracketSeries {
+  seriesId: string
+  round: CanonicalRound
+  sideA: number // -1 if tbd
+  sideB: number // -1 if tbd
+  winsA: number
+  winsB: number
+  winsNeeded: number
+  clinchedIdx: number // -1 if undecided
+}
+
+function parsePlayoffBracketSeries(
+  playoffGames: ReadonlyArray<PlayoffBracketGame>,
+  slugToIdx: Map<string, number>,
+  plan: ResolvedBracketPlan
+): Map<string, ParsedBracketSeries> {
+  const bySeries = new Map<string, { round: CanonicalRound; games: PlayoffBracketGame[] }>()
+  for (const g of playoffGames) {
+    const round = normalizeRound(g.bracketRound)
+    if (!round || !g.seriesId) continue
+    let entry = bySeries.get(g.seriesId)
+    if (!entry) {
+      entry = { round, games: [] }
+      bySeries.set(g.seriesId, entry)
+    }
+    entry.games.push(g)
+  }
+
+  const winsNeededForRound = (round: CanonicalRound): number => {
+    switch (round) {
+      case "play-in":
+        return plan.playInWinsNeeded
+      case "quarterfinal":
+        return plan.qfWinsNeeded
+      case "semifinal":
+        return plan.semiWinsNeeded
+      case "final":
+        return plan.finalWinsNeeded
+    }
+  }
+
+  const result = new Map<string, ParsedBracketSeries>()
+  for (const [seriesId, { round, games }] of bySeries.entries()) {
+    const sorted = [...games].sort((a, b) => {
+      if (
+        a.seriesGameNumber != null &&
+        b.seriesGameNumber != null &&
+        a.seriesGameNumber !== b.seriesGameNumber
+      ) {
+        return a.seriesGameNumber - b.seriesGameNumber
+      }
+      const d = a.date.localeCompare(b.date)
+      return d !== 0 ? d : compareGamesChronological({ time: a.time ?? "TBD" }, { time: b.time ?? "TBD" })
+    })
+
+    // Preserve Game 1's positional home (sideA) and away (sideB) slots so a TBD slot
+    // (e.g. sf-a Game 1 = #1 home vs TBD away) keeps its slot identity instead of shifting sideB into sideA.
+    let sideA = sorted.length > 0 ? (slugToIdx.get(sorted[0].homeSlug) ?? -1) : -1
+    let sideB = sorted.length > 0 ? (slugToIdx.get(sorted[0].awaySlug) ?? -1) : -1
+    if (sideA === sideB && sideA >= 0) sideB = -1
+    for (let i = 1; i < sorted.length && (sideA < 0 || sideB < 0); i++) {
+      const g = sorted[i]
+      const hIdx = slugToIdx.get(g.homeSlug)
+      const aIdx = slugToIdx.get(g.awaySlug)
+      if (sideA < 0 && hIdx !== undefined && hIdx !== sideB) sideA = hIdx
+      if (sideB < 0 && aIdx !== undefined && aIdx !== sideA) sideB = aIdx
+      if (sideA < 0 && aIdx !== undefined && aIdx !== sideB) sideA = aIdx
+      if (sideB < 0 && hIdx !== undefined && hIdx !== sideA) sideB = hIdx
+    }
+
+    let winsA = 0
+    let winsB = 0
+    for (const g of sorted) {
+      if (g.status !== "final" || g.awayScore == null || g.homeScore == null || g.awayScore === g.homeScore) {
+        continue
+      }
+      const winnerSlug = g.awayScore > g.homeScore ? g.awaySlug : g.homeSlug
+      const wIdx = slugToIdx.get(winnerSlug)
+      if (wIdx === undefined) continue
+      if (wIdx === sideA) winsA++
+      else if (wIdx === sideB) winsB++
+    }
+
+    const winsNeeded = winsNeededForRound(round)
+    const clinchedIdx = winsA >= winsNeeded ? sideA : winsB >= winsNeeded ? sideB : -1
+    result.set(seriesId, { seriesId, round, sideA, sideB, winsA, winsB, winsNeeded, clinchedIdx })
+  }
+
+  return result
+}
+
+function comparePlayoffGamesChronological(a: PlayoffBracketGame, b: PlayoffBracketGame): number {
+  const dateCmp = a.date.localeCompare(b.date)
+  if (dateCmp !== 0) return dateCmp
+  const timeCmp = compareGamesChronological({ time: a.time ?? "TBD" }, { time: b.time ?? "TBD" })
+  if (timeCmp !== 0) return timeCmp
+  const aChamp = a.gameType === "championship" ? 1 : 0
+  const bChamp = b.gameType === "championship" ? 1 : 0
+  if (aChamp !== bChamp) return aChamp - bChamp
+  const aNum = Number(a.id.replace(/^\D+/, ""))
+  const bNum = Number(b.id.replace(/^\D+/, ""))
+  if (Number.isFinite(aNum) && Number.isFinite(bNum) && aNum !== bNum) return aNum - bNum
+  return a.id.localeCompare(b.id)
+}
+
+/**
+ * Resolves exact deterministic 100%/0% round advancement for a completed season
+ * that has finalized playoff games (supports both modern bracket metadata and legacy null-metadata seasons).
+ */
+function resolveCompletedPostseason(
+  state: ParsedSeasonState,
+  format: PlayoffFormat,
+  plan: ResolvedBracketPlan,
+  playoffGames: ReadonlyArray<PlayoffBracketGame>
+): {
+  roundPcts: Array<Partial<Record<PlayoffRoundKey, number>>>
+  winCupPct: number[]
+  championSlug: string | null
+} {
+  const T = state.teams.length
+  const hasSemis = plan.rounds.some((r) => r.key === "makeSemis")
+  const hasFinals = plan.rounds.some((r) => r.key === "makeFinals")
+  const finalGames = playoffGames.filter(
+    (g) => g.status === "final" && g.awayScore !== null && g.homeScore !== null
+  )
+
+  const madePlayoffs = new Set<number>()
+  const madeSemis = new Set<number>()
+  const madeFinals = new Set<number>()
+  let champIdx = -1
+
+  if (format.allTeamsQualify) {
+    for (let i = 0; i < T; i++) madePlayoffs.add(i)
+  } else {
+    for (const g of finalGames) {
+      const a = state.slugToIdx.get(g.awaySlug)
+      const h = state.slugToIdx.get(g.homeSlug)
+      if (a !== undefined) madePlayoffs.add(a)
+      if (h !== undefined) madePlayoffs.add(h)
+    }
+  }
+
+  const seriesMap = parsePlayoffBracketSeries(finalGames, state.slugToIdx, plan)
+  const hasBracketMeta = seriesMap.size > 0
+
+  if (hasBracketMeta) {
+    for (const s of seriesMap.values()) {
+      const sides = [s.sideA, s.sideB].filter((idx) => idx >= 0)
+      if (s.round === "semifinal" || s.round === "final") {
+        for (const idx of sides) madeSemis.add(idx)
+      }
+      if (s.round === "final") {
+        for (const idx of sides) madeFinals.add(idx)
+        if (s.clinchedIdx >= 0) {
+          champIdx = s.clinchedIdx
+        }
+      }
+    }
+  } else if (finalGames.length > 0) {
+    // Legacy historical reconstruction without bracketRound/seriesId
+    const sorted = [...finalGames].sort(comparePlayoffGamesChronological)
+    // Prefer explicit gameType === "championship" if present, else last chronological game
+    let finalGame = sorted[sorted.length - 1]
+    for (let i = sorted.length - 1; i >= 0; i--) {
+      if (sorted[i].gameType === "championship") {
+        finalGame = sorted[i]
+        break
+      }
+    }
+    const fa = state.slugToIdx.get(finalGame.awaySlug)
+    const fh = state.slugToIdx.get(finalGame.homeSlug)
+    if (fa !== undefined && fh !== undefined) {
+      madeFinals.add(fa)
+      madeFinals.add(fh)
+      madeSemis.add(fa)
+      madeSemis.add(fh)
+
+      // Require the Finals series to reach winsNeeded before naming a champion
+      let faWins = 0
+      let fhWins = 0
+      for (const g of sorted) {
+        const ga = state.slugToIdx.get(g.awaySlug)
+        const gh = state.slugToIdx.get(g.homeSlug)
+        if ((ga === fa && gh === fh) || (ga === fh && gh === fa)) {
+          if (g.awayScore! > g.homeScore!) {
+            if (ga === fa) faWins++
+            else fhWins++
+          } else if (g.homeScore! > g.awayScore!) {
+            if (gh === fa) faWins++
+            else fhWins++
+          }
+        }
+      }
+      if (faWins >= plan.finalWinsNeeded && faWins > fhWins) {
+        champIdx = fa
+      } else if (fhWins >= plan.finalWinsNeeded && fhWins > faWins) {
+        champIdx = fh
+      }
+
+      // Semifinalists = both Finalists + each Finalist's immediately preceding playoff opponent
+      if (hasSemis) {
+        for (const finalist of [fa, fh]) {
+          const otherFinalist = finalist === fa ? fh : fa
+          for (let i = sorted.length - 1; i >= 0; i--) {
+            const g = sorted[i]
+            const ga = state.slugToIdx.get(g.awaySlug)
+            const gh = state.slugToIdx.get(g.homeSlug)
+            if (ga === undefined || gh === undefined) continue
+            if ((ga === finalist && gh === otherFinalist) || (gh === finalist && ga === otherFinalist)) {
+              continue
+            }
+            if (ga === finalist) {
+              madeSemis.add(gh)
+              break
+            }
+            if (gh === finalist) {
+              madeSemis.add(ga)
+              break
+            }
+          }
+        }
+      }
+    }
+  }
+
+  const roundPcts: Array<Partial<Record<PlayoffRoundKey, number>>> = Array.from({ length: T }, () => ({}))
+  const winCupPct = new Array<number>(T).fill(0)
+  for (let i = 0; i < T; i++) {
+    const rp: Partial<Record<PlayoffRoundKey, number>> = {
+      makePlayoffs: madePlayoffs.has(i) ? 100 : 0,
+    }
+    if (hasSemis) rp.makeSemis = madeSemis.has(i) ? 100 : 0
+    if (hasFinals) rp.makeFinals = madeFinals.has(i) ? 100 : 0
+    rp.winCup = i === champIdx ? 100 : 0
+    roundPcts[i] = rp
+    winCupPct[i] = rp.winCup
+  }
+
+  return {
+    roundPcts,
+    winCupPct,
+    championSlug: champIdx >= 0 ? state.teams[champIdx].slug : null,
+  }
+}
+
+/**
+ * Realizes one valid seed ordering by shuffling only within exact draw-lots tie blocks.
+ */
+function realizeLockedSeedOrder(
+  fwdOrder: Int16Array,
+  blockStartByIdx: Int16Array,
+  blockEndByIdx: Int16Array,
+  rng: () => number,
+  out: Int16Array
+): void {
+  const T = fwdOrder.length
+  out.set(fwdOrder)
+  let pos = 0
+  while (pos < T) {
+    const idx = out[pos]
+    const bStart = blockStartByIdx[idx]
+    const bEnd = blockEndByIdx[idx]
+    if (bEnd > bStart) {
+      // Fisher-Yates shuffle inside tied block [bStart..bEnd]
+      for (let i = bEnd; i > bStart; i--) {
+        const j = bStart + Math.floor(rng() * (i - bStart + 1))
+        const tmp = out[i]
+        out[i] = out[j]
+        out[j] = tmp
+      }
+    }
+    pos = bEnd + 1
+  }
+}
+
+/**
+ * Resolves two participants for a live bracket series, preserving known teams from the schedule
+ * and filling remaining TBD slots from canonical feeders/seeds without duplicating known teams.
+ */
+function resolveLiveSeriesParticipants(
+  series: ParsedBracketSeries | undefined,
+  fallbackA: number,
+  fallbackB: number
+): [number, number, number, number] {
+  if (!series) return [fallbackA, fallbackB, 0, 0]
+  let a = series.sideA
+  let b = series.sideB
+  // Match positional fallbacks first: sideA prefers fallbackA (home/higher seed),
+  // sideB prefers fallbackB (away/feeder winner), falling over only to avoid duplicating a known side.
+  if (a < 0) {
+    a = fallbackA >= 0 && fallbackA !== b ? fallbackA : fallbackB >= 0 && fallbackB !== b ? fallbackB : -1
+  }
+  if (b < 0) {
+    b = fallbackB >= 0 && fallbackB !== a ? fallbackB : fallbackA >= 0 && fallbackA !== a ? fallbackA : -1
+  }
+  return [a, b, series.winsA, series.winsB]
+}
+
+/**
+ * Pins teams explicitly named in entry-round live playoff series into their corresponding
+ * seed slots in `order` via swaps so regular-season tie shuffles never duplicate a team
+ * across sibling series (e.g. placing the same tied team in both sf-a and sf-b).
+ */
+function reconcileOrderWithLiveSeries(
+  order: Int16Array,
+  playoffSpots: number,
+  seriesMap: Map<string, ParsedBracketSeries>
+): void {
+  const T = order.length
+  const pinnedSlots = new Uint8Array(T)
+
+  const pinSlot = (teamIdx: number, targetPos: number) => {
+    if (teamIdx < 0 || targetPos < 0 || targetPos >= T || pinnedSlots[targetPos]) return
+    if (order[targetPos] === teamIdx) {
+      pinnedSlots[targetPos] = 1
+      return
+    }
+    let curPos = -1
+    for (let i = 0; i < T; i++) {
+      if (order[i] === teamIdx) {
+        curPos = i
+        break
+      }
+    }
+    if (curPos >= 0 && !pinnedSlots[curPos]) {
+      const displaced = order[targetPos]
+      order[targetPos] = teamIdx
+      order[curPos] = displaced
+      pinnedSlots[targetPos] = 1
+    }
+  }
+
+  const pinSideA = (seriesId: string, posA: number) => {
+    const s = seriesMap.get(seriesId)
+    if (s && s.sideA >= 0) pinSlot(s.sideA, posA)
+  }
+
+  const pinBothSides = (seriesId: string, posA: number, posB: number) => {
+    const s = seriesMap.get(seriesId)
+    if (!s) return
+    if (s.sideA >= 0) pinSlot(s.sideA, posA)
+    if (s.sideB >= 0 && s.sideB !== s.sideA) pinSlot(s.sideB, posB)
+  }
+
+  if (playoffSpots === 2) {
+    pinBothSides("final", 0, 1)
+  } else if (playoffSpots === 3) {
+    pinSideA("final", 0)
+    pinBothSides("sf-b", 1, 2)
+  } else if (playoffSpots === 4) {
+    pinBothSides("sf-a", 0, 3)
+    pinBothSides("sf-b", 1, 2)
+  } else if (playoffSpots === 5) {
+    pinSideA("sf-a", 0)
+    pinBothSides("sf-b", 1, 2)
+    pinBothSides("play-in", 3, 4)
+  } else if (playoffSpots === 6) {
+    pinSideA("sf-a", 0)
+    pinSideA("sf-b", 1)
+    pinBothSides("qf-d", 2, 5)
+    pinBothSides("qf-b", 3, 4)
+  } else if (playoffSpots === 7) {
+    pinSideA("sf-a", 0)
+    pinSideA("sf-b", 1)
+    pinSideA("qf-d", 2)
+    pinBothSides("qf-b", 3, 4)
+    pinBothSides("play-in", 5, 6)
+  } else if (playoffSpots >= 8) {
+    pinBothSides("qf-a", 0, 7)
+    pinBothSides("qf-c", 1, 6)
+    pinBothSides("qf-d", 2, 5)
+    pinBothSides("qf-b", 3, 4)
+  }
+}
+
+/**
+ * Runs one iteration of an active/live bracket respecting finalized series & partial Bo3 scores.
+ */
+function simulateLiveBracketOnce(
+  order: Int16Array,
+  playoffSpots: number,
+  plan: ResolvedBracketPlan,
+  seriesMap: Map<string, ParsedBracketSeries>,
+  teamStrength: ArrayLike<number>,
+  rng: () => number,
+  playoffHits: Int32Array,
+  playoffSeen: Int32Array,
+  semiHits: Int32Array,
+  semiSeen: Int32Array,
+  finalHits: Int32Array,
+  finalSeen: Int32Array,
+  iterStamp: number,
+  cupHits: Int32Array
+): void {
+  const creditRound = (idx: number, hits: Int32Array, seen: Int32Array) => {
+    if (idx >= 0 && seen[idx] !== iterStamp) {
+      seen[idx] = iterStamp
+      hits[idx]++
+    }
+  }
+
+  const playSeries = (
+    seriesId: string,
+    fallbackA: number,
+    fallbackB: number,
+    defaultWinsNeeded: number
+  ): { a: number; b: number; winner: number } => {
+    const s = seriesMap.get(seriesId)
+    const [a, b, wA, wB] = resolveLiveSeriesParticipants(s, fallbackA, fallbackB)
+    creditRound(a, playoffHits, playoffSeen)
+    creditRound(b, playoffHits, playoffSeen)
+    const needed = s?.winsNeeded ?? defaultWinsNeeded
+    if (a < 0 || b < 0 || a === b) {
+      const solo = a >= 0 ? a : b
+      return { a, b: a === b ? -1 : b, winner: solo }
+    }
+    const winner = simSeries(a, b, needed, teamStrength, rng, wA, wB)
+    return { a, b, winner }
+  }
+
+  if (playoffSpots === 2) {
+    const fin = playSeries("final", order[0], order[1], plan.finalWinsNeeded)
+    if (fin.winner >= 0) cupHits[fin.winner]++
+    return
+  }
+
+  if (playoffSpots === 3) {
+    const sf = playSeries("sf-b", order[1], order[2], plan.semiWinsNeeded)
+    const fin = playSeries("final", order[0], sf.winner, plan.finalWinsNeeded)
+    creditRound(fin.a, finalHits, finalSeen)
+    creditRound(fin.b, finalHits, finalSeen)
+    if (fin.winner >= 0) cupHits[fin.winner]++
+    return
+  }
+
+  if (playoffSpots === 4) {
+    const sfA = playSeries("sf-a", order[0], order[3], plan.semiWinsNeeded)
+    const sfB = playSeries("sf-b", order[1], order[2], plan.semiWinsNeeded)
+    const fin = playSeries("final", sfA.winner, sfB.winner, plan.finalWinsNeeded)
+    creditRound(fin.a, finalHits, finalSeen)
+    creditRound(fin.b, finalHits, finalSeen)
+    if (fin.winner >= 0) cupHits[fin.winner]++
+    return
+  }
+
+  if (playoffSpots === 5) {
+    const pi = playSeries("play-in", order[3], order[4], plan.playInWinsNeeded)
+    const sfA = playSeries("sf-a", order[0], pi.winner, plan.semiWinsNeeded)
+    const sfB = playSeries("sf-b", order[1], order[2], plan.semiWinsNeeded)
+    creditRound(sfA.a, semiHits, semiSeen)
+    creditRound(sfA.b, semiHits, semiSeen)
+    creditRound(sfB.a, semiHits, semiSeen)
+    creditRound(sfB.b, semiHits, semiSeen)
+    const fin = playSeries("final", sfA.winner, sfB.winner, plan.finalWinsNeeded)
+    creditRound(fin.a, finalHits, finalSeen)
+    creditRound(fin.b, finalHits, finalSeen)
+    if (fin.winner >= 0) cupHits[fin.winner]++
+    return
+  }
+
+  if (playoffSpots === 6) {
+    const qfB = playSeries("qf-b", order[3], order[4], plan.qfWinsNeeded)
+    const qfD = playSeries("qf-d", order[2], order[5], plan.qfWinsNeeded)
+    const sfA = playSeries("sf-a", order[0], qfB.winner, plan.semiWinsNeeded)
+    const sfB = playSeries("sf-b", order[1], qfD.winner, plan.semiWinsNeeded)
+    creditRound(sfA.a, semiHits, semiSeen)
+    creditRound(sfA.b, semiHits, semiSeen)
+    creditRound(sfB.a, semiHits, semiSeen)
+    creditRound(sfB.b, semiHits, semiSeen)
+    const fin = playSeries("final", sfA.winner, sfB.winner, plan.finalWinsNeeded)
+    creditRound(fin.a, finalHits, finalSeen)
+    creditRound(fin.b, finalHits, finalSeen)
+    if (fin.winner >= 0) cupHits[fin.winner]++
+    return
+  }
+
+  if (playoffSpots === 7) {
+    const pi = playSeries("play-in", order[5], order[6], plan.playInWinsNeeded)
+    const qfB = playSeries("qf-b", order[3], order[4], plan.qfWinsNeeded)
+    const qfD = playSeries("qf-d", order[2], pi.winner, plan.qfWinsNeeded)
+    const sfA = playSeries("sf-a", order[0], qfB.winner, plan.semiWinsNeeded)
+    const sfB = playSeries("sf-b", order[1], qfD.winner, plan.semiWinsNeeded)
+    creditRound(sfA.a, semiHits, semiSeen)
+    creditRound(sfA.b, semiHits, semiSeen)
+    creditRound(sfB.a, semiHits, semiSeen)
+    creditRound(sfB.b, semiHits, semiSeen)
+    const fin = playSeries("final", sfA.winner, sfB.winner, plan.finalWinsNeeded)
+    creditRound(fin.a, finalHits, finalSeen)
+    creditRound(fin.b, finalHits, finalSeen)
+    if (fin.winner >= 0) cupHits[fin.winner]++
+    return
+  }
+
+  const qfA = playSeries("qf-a", order[0], order[7], plan.qfWinsNeeded)
+  const qfB = playSeries("qf-b", order[3], order[4], plan.qfWinsNeeded)
+  const qfC = playSeries("qf-c", order[1], order[6], plan.qfWinsNeeded)
+  const qfD = playSeries("qf-d", order[2], order[5], plan.qfWinsNeeded)
+  const sfA = playSeries("sf-a", qfA.winner, qfB.winner, plan.semiWinsNeeded)
+  const sfB = playSeries("sf-b", qfC.winner, qfD.winner, plan.semiWinsNeeded)
+  creditRound(sfA.a, semiHits, semiSeen)
+  creditRound(sfA.b, semiHits, semiSeen)
+  creditRound(sfB.a, semiHits, semiSeen)
+  creditRound(sfB.b, semiHits, semiSeen)
+  const fin = playSeries("final", sfA.winner, sfB.winner, plan.finalWinsNeeded)
+  creditRound(fin.a, finalHits, finalSeen)
+  creditRound(fin.b, finalHits, finalSeen)
+  if (fin.winner >= 0) cupHits[fin.winner]++
 }
 
 // ─── Strength & Matchup Probability Formulas ─────────────────────────────────
@@ -1327,6 +2105,9 @@ interface CoreSimResult {
   bigGames: BigGameImpact[]
   whatIfRows: WhatIfRecordRow[][]
   whatIfRowsNoOt: WhatIfRecordRow[][]
+  roundPcts: Array<Partial<Record<PlayoffRoundKey, number>>>
+  winCupPct: number[]
+  championSlug: string | null
 }
 
 export function deAttendGameGoals(
@@ -1534,12 +2315,17 @@ function runCoreSimulation(opts: {
   state: ParsedSeasonState
   strengthState?: ParsedSeasonState
   format: PlayoffFormat
+  seasonType?: SeasonKind
+  seasonStatus?: string
+  bracketPlan?: ResolvedBracketPlan
+  playoffGames?: ReadonlyArray<PlayoffBracketGame>
   mode: PlayoffOddsMode
   calibration: CalibrationProfile
   iterations: number
   seed: number
   trackBigGames: boolean
   trackWhatIf: boolean
+  trackBracket?: boolean
   includeTailProbes: boolean
   gameAttendanceOverrides?: Record<string, GameAttendanceOverride>
 }): CoreSimResult {
@@ -1547,16 +2333,24 @@ function runCoreSimulation(opts: {
     state,
     strengthState = state,
     format,
+    seasonType = "fall",
+    seasonStatus = "active",
+    bracketPlan,
+    playoffGames,
     mode,
     calibration,
     iterations: rawIterations,
     seed,
     trackBigGames,
     trackWhatIf,
+    trackBracket = false,
     includeTailProbes,
     gameAttendanceOverrides,
   } = opts
   const iterations = Math.max(1, Math.floor(rawIterations))
+  const resolvedBracketPlan =
+    bracketPlan ?? resolveBracketPlan(format, seasonType, playoffGames)
+  const shouldSimBracket = trackBracket && resolvedBracketPlan.rounds.length > 0
 
   const T = state.teams.length
   const spots = format.playoffSpots
@@ -1602,9 +2396,9 @@ function runCoreSimulation(opts: {
   const sampleStrengths = isGoalWeightedMode(mode) && calibration.strengthConcentration > 0
   const lockedSim = state.lockedSimGames
 
-  // Fast path: 0 remaining games and nothing left to simulate (completed or ended early)
+  // Fast path: 0 remaining games and nothing left to simulate (completed, live playoffs, or ended early)
   if (state.remainingGames.length === 0 && lockedSim.length === 0) {
-    const { blockStartByIdx, blockEndByIdx } = resolveFinalBlocksWithDrawLots(state)
+    const { fwdOrder, blockStartByIdx, blockEndByIdx } = resolveFinalBlocksWithDrawLots(state)
     const playoffPct = new Array<number>(T).fill(0)
     const directByePct = new Array<number>(T).fill(0)
     const playInPct = new Array<number>(T).fill(0)
@@ -1640,6 +2434,114 @@ function runCoreSimulation(opts: {
       playInPct[idx] = round1((playInSlots / blockSize) * 100)
     }
 
+    let roundPcts: Array<Partial<Record<PlayoffRoundKey, number>>> = Array.from({ length: T }, () => ({}))
+    let winCupPct = new Array<number>(T).fill(0)
+    let championSlug: string | null = null
+
+    if (shouldSimBracket) {
+      const poGames = playoffGames ?? []
+      const finalPoGames = poGames.filter(
+        (g) => g.status === "final" && g.awayScore !== null && g.homeScore !== null
+      )
+
+      if (seasonStatus === "completed" && finalPoGames.length > 0) {
+        // Branch 1: Completed historical season with finalized playoff games
+        const resolved = resolveCompletedPostseason(state, format, resolvedBracketPlan, poGames)
+        roundPcts = resolved.roundPcts
+        winCupPct = resolved.winCupPct
+        championSlug = resolved.championSlug
+      } else {
+        // Branch 2 (active/live playoffs with bracket metadata) or Branch 3 (unscheduled / early-ended fallback)
+        const seriesMap =
+          seasonStatus !== "completed" && poGames.length > 0
+            ? parsePlayoffBracketSeries(poGames, state.slugToIdx, resolvedBracketPlan)
+            : new Map<string, ParsedBracketSeries>()
+        const useLiveSeries = seriesMap.size > 0
+        const bracketRand = createPrng((seed ^ 0x9e3779b9) >>> 0)
+        const playoffHits = new Int32Array(T)
+        const playoffSeen = new Int32Array(T)
+        const semiHits = new Int32Array(T)
+        const semiSeen = new Int32Array(T)
+        const finalHits = new Int32Array(T)
+        const finalSeen = new Int32Array(T)
+        const cupHits = new Int32Array(T)
+        const realizedOrder = new Int16Array(T)
+        const iterTheta = new Float64Array(T)
+
+        for (let iter = 0; iter < iterations; iter++) {
+          realizeLockedSeedOrder(fwdOrder, blockStartByIdx, blockEndByIdx, bracketRand, realizedOrder)
+          if (useLiveSeries) {
+            reconcileOrderWithLiveSeries(realizedOrder, spots, seriesMap)
+          }
+          if (sampleStrengths) {
+            for (let i = 0; i < T; i++) {
+              const s = simStrengths[i]
+              const k = Math.max(2, kappa[i])
+              iterTheta[i] = clampStrength(sampleBeta(k * s, k * (1 - s), bracketRand))
+            }
+          }
+          const activeStrength = sampleStrengths ? iterTheta : simStrengths
+          if (useLiveSeries) {
+            simulateLiveBracketOnce(
+              realizedOrder,
+              spots,
+              resolvedBracketPlan,
+              seriesMap,
+              activeStrength,
+              bracketRand,
+              playoffHits,
+              playoffSeen,
+              semiHits,
+              semiSeen,
+              finalHits,
+              finalSeen,
+              iter + 1,
+              cupHits
+            )
+          } else {
+            simulateSeededBracket(
+              realizedOrder,
+              spots,
+              resolvedBracketPlan,
+              activeStrength,
+              bracketRand,
+              semiHits,
+              finalHits,
+              cupHits
+            )
+          }
+        }
+
+        const hasSemisRound = resolvedBracketPlan.rounds.some((r) => r.key === "makeSemis")
+        const hasFinalsRound = resolvedBracketPlan.rounds.some((r) => r.key === "makeFinals")
+        const finalSeries = seriesMap.get("final")
+        if (useLiveSeries && finalSeries && finalSeries.clinchedIdx >= 0) {
+          championSlug = state.teams[finalSeries.clinchedIdx].slug
+        }
+
+        for (let i = 0; i < T; i++) {
+          const rp: Partial<Record<PlayoffRoundKey, number>> = {
+            makePlayoffs: format.allTeamsQualify
+              ? 100
+              : useLiveSeries
+                ? round3((playoffHits[i] / iterations) * 100)
+                : round3(
+                    ((blockStartByIdx[i] < spots
+                      ? Math.min(blockEndByIdx[i], spots - 1) - blockStartByIdx[i] + 1
+                      : 0) /
+                      (blockEndByIdx[i] - blockStartByIdx[i] + 1)) *
+                      100
+                  ),
+          }
+          if (hasSemisRound) rp.makeSemis = round3((semiHits[i] / iterations) * 100)
+          if (hasFinalsRound) rp.makeFinals = round3((finalHits[i] / iterations) * 100)
+          rp.winCup = round3((cupHits[i] / iterations) * 100)
+          roundPcts[i] = rp
+          winCupPct[i] = rp.winCup
+        }
+      }
+    }
+
     return {
       playoffPct,
       directByePct,
@@ -1656,6 +2558,9 @@ function runCoreSimulation(opts: {
       bigGames: [],
       whatIfRows,
       whatIfRowsNoOt,
+      roundPcts,
+      winCupPct,
+      championSlug,
     }
   }
 
@@ -1782,6 +2687,9 @@ function runCoreSimulation(opts: {
   const playoffHits = new Int32Array(T)
   const directByeHits = new Int32Array(T)
   const playInHits = new Int32Array(T)
+  const semiHits = new Int32Array(T)
+  const finalHits = new Int32Array(T)
+  const cupHits = new Int32Array(T)
   const seedCounts = new Int32Array(T * T)
   const seedSums = new Float64Array(T)
   const bestSeedArr = new Int16Array(T).fill(T)
@@ -1915,6 +2823,8 @@ function runCoreSimulation(opts: {
   }
 
   const rand = createPrng(seed)
+  // Dedicated PRNG stream for postseason bracket rolls so regular-season odds stay bit-identical.
+  const bracketRand = createPrng((seed ^ 0x9e3779b9) >>> 0)
 
   // 4. Main Monte Carlo Loop
   for (let iter = 0; iter < iterations; iter++) {
@@ -1991,6 +2901,19 @@ function runCoreSimulation(opts: {
         bgSeedSqSums[baseOff + t] += sNum * sNum
       }
     }
+
+    if (shouldSimBracket) {
+      simulateSeededBracket(
+        order,
+        spots,
+        resolvedBracketPlan,
+        sampleStrengths ? theta : simStrengths,
+        bracketRand,
+        semiHits,
+        finalHits,
+        cupHits
+      )
+    }
   }
 
   // 5. Summarize main probabilities
@@ -2001,6 +2924,10 @@ function runCoreSimulation(opts: {
   const avgSeed = new Array<number>(T)
   const bestSeed = new Array<number>(T)
   const worstSeed = new Array<number>(T)
+  const roundPcts: Array<Partial<Record<PlayoffRoundKey, number>>> = Array.from({ length: T }, () => ({}))
+  const winCupPct = new Array<number>(T).fill(0)
+  const hasSemisRound = resolvedBracketPlan.rounds.some((r) => r.key === "makeSemis")
+  const hasFinalsRound = resolvedBracketPlan.rounds.some((r) => r.key === "makeFinals")
 
   for (let i = 0; i < T; i++) {
     playoffPct[i] = round1((playoffHits[i] / iterations) * 100)
@@ -2012,6 +2939,16 @@ function runCoreSimulation(opts: {
     avgSeed[i] = round2(seedSums[i] / iterations)
     bestSeed[i] = bestSeedArr[i]
     worstSeed[i] = worstSeedArr[i]
+    if (shouldSimBracket) {
+      const rp: Partial<Record<PlayoffRoundKey, number>> = {
+        makePlayoffs: format.allTeamsQualify ? 100 : round3((playoffHits[i] / iterations) * 100),
+      }
+      if (hasSemisRound) rp.makeSemis = round3((semiHits[i] / iterations) * 100)
+      if (hasFinalsRound) rp.makeFinals = round3((finalHits[i] / iterations) * 100)
+      rp.winCup = round3((cupHits[i] / iterations) * 100)
+      roundPcts[i] = rp
+      winCupPct[i] = rp.winCup
+    }
   }
 
   // 6. Isolated Tail-Probing Pass for What-If extreme rows (sidereal #10674 fix: NEVER alters main odds!)
@@ -2319,6 +3256,9 @@ function runCoreSimulation(opts: {
     bigGames,
     whatIfRows,
     whatIfRowsNoOt,
+    roundPcts,
+    winCupPct,
+    championSlug: null,
   }
 }
 
@@ -2586,6 +3526,8 @@ export interface ComputePlayoffOddsOptions {
   /** Optional pre-resolved format (e.g., from baseline snapshot in client What-If) to avoid re-resolving. */
   resolvedFormat?: PlayoffFormat
   games: PlayoffSimGame[]
+  /** Compact postseason bracket games (for series-length inference, live playoffs, and historical outcomes). */
+  playoffGames?: PlayoffBracketGame[]
   mode?: PlayoffOddsMode
   iterations?: number
   includeTimeline?: boolean
@@ -2606,6 +3548,7 @@ export function computePlayoffOdds(options: ComputePlayoffOddsOptions): PlayoffO
     actualPlayoffTeamCount = 0,
     resolvedFormat,
     games,
+    playoffGames,
     mode = "weighted",
     iterations = DEFAULT_ITERATIONS,
     includeTimeline = true,
@@ -2671,19 +3614,36 @@ export function computePlayoffOdds(options: ComputePlayoffOddsOptions): PlayoffO
       .map(([gid, away, home]) => `att:${gid}:${away}:${home}`)
     sigParts.push(...activeAttParts)
   }
+  if (playoffGames && playoffGames.some((g) => g.status === "final" || g.status === "live")) {
+    const activePoParts = playoffGames
+      .filter((g) => g.status === "final" || g.status === "live")
+      .map(
+        (g) =>
+          `po:${g.id}:${g.awaySlug}@${g.homeSlug}:${g.status}:${g.awayScore ?? ""}-${g.homeScore ?? ""}`
+      )
+      .sort()
+    sigParts.push(...activePoParts)
+  }
   const stateHash = fnv1aHash(sigParts.join("|")).toString(16).padStart(8, "0")
   const seed = parseInt(stateHash, 16) >>> 0
+
+  const bracketPlan = resolveBracketPlan(format, seasonType, playoffGames)
 
   const sim = runCoreSimulation({
     state,
     strengthState,
     format,
+    seasonType,
+    seasonStatus,
+    bracketPlan,
+    playoffGames,
     mode,
     calibration,
     iterations: safeIterations,
     seed,
     trackBigGames: true,
     trackWhatIf: true,
+    trackBracket: true,
     includeTailProbes,
     gameAttendanceOverrides: effectiveAttOverrides,
   })
@@ -2784,6 +3744,8 @@ export function computePlayoffOdds(options: ComputePlayoffOddsOptions): PlayoffO
       nextGame: t.nextGame,
       whatIfRows: sim.whatIfRows[idx],
       whatIfRowsNoOt: sim.whatIfRowsNoOt[idx],
+      roundPcts: sim.roundPcts[idx],
+      winCupPct: sim.winCupPct[idx],
     }
   })
 
@@ -2822,6 +3784,9 @@ export function computePlayoffOdds(options: ComputePlayoffOddsOptions): PlayoffO
     nextMatchdayDate,
     timeline,
     regularGames: games,
+    playoffRounds: bracketPlan.rounds,
+    ...(playoffGames ? { playoffGames } : {}),
+    championSlug: sim.championSlug,
   }
 }
 

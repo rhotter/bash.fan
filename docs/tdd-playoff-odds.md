@@ -7,6 +7,7 @@
 > **Related Docs**:
 > - [Product Requirements Document](./prd-playoff-odds.md)
 > - [Attendance Impact & Full-Strength Design Doc](./superpowers/specs/2026-11-23-playoff-odds-attendance-design.md)
+> - [Championship Wheel & Postseason Simulation Design Doc](./superpowers/specs/2026-11-29-playoff-odds-wheel-design.md)
 > - [Deep Research Report](./research-sports-club-stats.md)
 
 ---
@@ -365,6 +366,12 @@ export interface PlayoffOddsSnapshot {
   timeline: TimelinePoint[]
   /** Compact regular-season schedule enabling zero-fetch client-side What-If overrides */
   regularGames: PlayoffSimGame[]
+  /** Active postseason round descriptors ordered outermost -> innermost (includes Make Playoffs in Summer) */
+  playoffRounds?: PlayoffRoundDescriptor[]
+  /** Compact postseason bracket games for series-length inference, live playoffs, and historical outcomes */
+  playoffGames?: PlayoffBracketGame[]
+  /** Decided champion slug on completed or clinched postseasons */
+  championSlug?: string | null
   teamColors?: Record<string, string>
 }
 
@@ -427,6 +434,10 @@ export interface TeamOddsRow {
   } | null
   whatIfRows: WhatIfRecordRow[]
   whatIfRowsNoOt?: WhatIfRecordRow[]
+  /** Postseason advancement probabilities (0..100 stored at 3-decimal round3 precision) */
+  roundPcts?: Partial<Record<PlayoffRoundKey, number>>
+  /** Championship win probability (0..100 at round3 precision), mirroring roundPcts.winCup */
+  winCupPct?: number
 }
 
 export interface BigGameImpact {
@@ -517,9 +528,11 @@ CREATE INDEX IF NOT EXISTS idx_playoff_odds_latest
 ## B.3 Server Data Layer & REST API
 
 ### Server Fetcher (`lib/fetch-playoff-odds.ts`)
-- Fetches `season` metadata (via cached `getSeasonById` / `getCurrentSeason`) + season regular & playoff `games`, team colors, and per-game dressed boxscore headcounts (`player_game_stats ∪ goalie_game_stats`, distinct `player_id` union where `team_slug IS NOT NULL` and `skaters > 0`, no goalie cap) in a single 3-query `Promise.all` wave (`neon-http` rule compliant).
-- Runs `computePlayoffOdds(...)` from `lib/playoff-odds.ts` (keeping baseline `stateHash` independent of raw boxscore attendance; precomputing `Float64Array` odds multipliers outside the Monte Carlo hot loop for `gameAttendanceOverrides`).
-- Wrapped in split `unstable_cache` buckets (`playoff-odds-active-v6` / `playoff-odds-completed-v6`) inside `lib/cached-page-data.ts` (active seasons `revalidate: 60`, immutable completed seasons `revalidate: 3600`, tags `["seasons", "playoff-odds", "public-page-data"]`), strictly canonicalizing `season` via cached `getSeasonById` / `getCurrentSeason` *before* touching `unstable_cache` so arbitrary query strings cannot amplify cache keys or trigger CPU DoS.
+- Fetches `season` metadata (via cached `getSeasonById` / `getCurrentSeason`) + season regular & playoff `games` (including `bracket_round`, `series_id`, `series_game_number`, retaining `"tbd"` scheduled playoff rows for series-length inference while excluding `seed-*` placeholders), team colors, and per-game dressed boxscore headcounts (`player_game_stats ∪ goalie_game_stats`, distinct `player_id` union where `team_slug IS NOT NULL` and `skaters > 0`, no goalie cap) in a single 3-query `Promise.all` wave (`neon-http` rule compliant).
+- Runs `computePlayoffOdds(...)` from `lib/playoff-odds.ts`:
+  - Uses an isolated PRNG stream (`bracketRand = createPrng((seed ^ 0x9e3779b9) >>> 0)`) to play out postseason brackets (`resolveBracketPlan`, `simSeries` with closed-form Bo3 $p^2(3-2p)$, and `simulateSeededBracket`) inside the existing MC loop without perturbing regular-season odds or `stateHash` (appending `po:...` entries to `stateHash` only when playoff games are `final` or `live`).
+  - Handles all three post-regular-season branches cleanly: completed historical seasons (modern bracket metadata + legacy chronological time-ordered reconstruction), active/live playoffs with partial Bo3 scores and Game-1-only resolved `"tbd"` series, and early-ended/unscheduled fallback.
+- Wrapped in split `unstable_cache` buckets (`playoff-odds-active-v7` / `playoff-odds-completed-v7`) inside `lib/cached-page-data.ts` (active seasons `revalidate: 60`, immutable completed seasons `revalidate: 3600`, tags `["seasons", "playoff-odds", "public-page-data"]`), strictly canonicalizing `season` via cached `getSeasonById` / `getCurrentSeason` *before* touching `unstable_cache` so arbitrary query strings cannot amplify cache keys or trigger CPU DoS.
 - Exported `revalidatePlayoffOdds()` helper (`lib/revalidate-playoff-odds.ts`) calls `revalidateTag("playoff-odds", { expire: 0 })` for immediate cache expiration after scorekeeper finalization (`app/api/bash/scorekeeper/[id]/finalize/route.ts`), admin schedule edits (`app/api/bash/admin/seasons/[id]/schedule/[gameId]/route.ts`), and daily sync (`app/api/bash/sync/route.ts`, which also persists `games.has_shootout` across both quick and full sync paths so shootout wins are accurately excluded from ROW and SOWG).
 
 ### REST API (`app/api/bash/playoff-odds/route.ts`)
@@ -543,7 +556,7 @@ CREATE INDEX IF NOT EXISTS idx_playoff_odds_latest
      - Shallow URL sync via `window.history.replaceState`:
        - `/standings` (default)
        - `/standings?view=h2h&team=<slug>`
-       - `/standings?view=odds&mode=weighted|full_strength|50_50|classic` (and optional `&team=<slug>`)
+       - `/standings?view=odds&mode=weighted|full_strength|50_50|classic` (with optional `&team=<slug>` and `&chart=wheel`; `chart` is stripped when leaving `view=odds`)
 2. **`/playoff-odds` (`app/playoff-odds/page.tsx` + `app/playoff-odds/loading.tsx`)**:
    - Dedicated Server Component with `generateMetadata` (*"Playoff Odds | BASH"*), `export const revalidate = 60`, server-side `fetchPlayoffOddsPageData(season, mode)` prefetch, and `PageLoading` skeleton (no duplicate `<SiteHeader />`!).
    - Updates `SiteHeader` (`components/site-header.tsx`) so `/playoff-odds` highlights the `Standings` nav item (keeping header compact at 4 links).
@@ -554,14 +567,15 @@ CREATE INDEX IF NOT EXISTS idx_playoff_odds_latest
 
 ```text
 components/
-├── playoff-odds-page-client.tsx   # Dedicated /playoff-odds page shell (SeasonSelector + PlayoffOddsView)
-├── playoff-odds-view.tsx          # Top-level client orchestrator (SWR, team selector, mode toggle, completed-season replay, What-If locks)
-├── playoff-odds-filter-bar.tsx    # Top-level Teams & Stats Model selectors (desktop pills + mobile dropdowns)
-├── playoff-odds-league-charts.tsx # Franchise-colored Points & Playoff Odds charts (Playoff Odds stacked above Points on mobile, single-row logo legend)
-├── playoff-odds-table.tsx         # Signature Table #1: Playoff %, Cut lines, Seed 1..N heatmap with ± MC tooltip, Avg Seed, Att, Strength, Full Str, RPI
+├── playoff-odds-page-client.tsx   # Dedicated /playoff-odds page shell (SeasonSelector + PlayoffOddsView + ?chart=wheel URL sync)
+├── playoff-odds-view.tsx          # Top-level client orchestrator (SWR, team selector, mode toggle, Season Trends / Championship Wheel tablist, completed-season replay, What-If locks)
+├── playoff-odds-filter-bar.tsx    # Top-level Teams & Stats Model selectors (desktop pills + single-row mobile dropdowns)
+├── playoff-odds-league-charts.tsx # Default tab: Franchise-colored Points vs. .500 pace (1.5/GP, every-matchday gridlines) & Playoff Odds charts (Playoff Odds stacked above Points pace on mobile, single-row logo legend)
+├── playoff-odds-wheel.tsx         # 2nd tab (?chart=wheel): Pure-SVG MoneyPuck-inspired concentric Championship Wheel (powered by lib/playoff-wheel-geometry.ts) with floating slice callouts, standalone SVG export, desktop round panel, and < lg logo-only selector + horizontal path stepper
+├── playoff-odds-table.tsx         # Signature Table #1: Playoff %, Cut lines, Seed 1..N heatmap with ± MC tooltip, Summary (Cup %, Avg Seed, Att, Strength, Full Str, RPI)
 ├── big-games-section.tsx          # Signature Section #2: Upcoming Big Games, 4-outcome table, rooting highlights, What-If outcome & collapsible What-If Attendance buttons (hidden on completed seasons)
 ├── team-odds-panel.tsx            # Dedicated Team View: 4 tooltipped scorecards, 3 trajectory tabs, What-If finish table (hidden when 0 games left)
-└── playoff-odds-methodology.tsx   # Collapsible native <details> disclosure (4 modes, BASH rules, attendance impact & caveats, bottom Bayesian/noise notes, link to /about/playoff-odd-calculations)
+└── playoff-odds-methodology.tsx   # Collapsible native <details> disclosure (4 modes, BASH rules, postseason bracket summary, link to /about/playoff-odd-calculations)
 ```
 
 ### Interactive Client-Side "What-If" Simulation Architecture
@@ -595,7 +609,7 @@ components/
    - Seasonal edge cases: 0 GP pre-season, Summer all-teams-in, completed season, truncated `2019-2020`-style completed season with unplayed games.
 2. **Build & Static Checks**:
    - `pnpm test:run`
-   - `pnpm lint` (`eslint --max-warnings 0` clean)
+   - `pnpm lint` (`oxlint --deny-warnings` clean)
    - `pnpm build` (production webpack build + TypeScript strict verification)
 3. **End-to-End Browser Verification**:
    - Inspect `/standings?view=odds` and `/playoff-odds` on both Desktop (`1280×900`) and Mobile (`390×844`) against live read-only dev server:

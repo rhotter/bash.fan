@@ -17,8 +17,9 @@ const TOC_ITEMS = [
   { id: "outcomes", label: "5. From ratings to 6 game outcomes" },
   { id: "rules", label: "6. BASH rules, tiebreakers & max-flow guardrails" },
   { id: "calibration", label: "7. Empirical calibration & LOSO validation" },
-  { id: "big-games", label: "8. Big Games, What-If & noise hygiene" },
-  { id: "references", label: "9. References, archives & further reading" },
+  { id: "postseason", label: "8. Postseason bracket simulation & Championship Wheel" },
+  { id: "big-games", label: "9. Big Games, What-If & noise hygiene" },
+  { id: "references", label: "10. References, archives & further reading" },
 ] as const
 
 const CONCEPT_URLS = {
@@ -88,8 +89,9 @@ const WORKFLOW_STEPS: ReadonlyArray<{ step: string; title: string; body: React.R
         In each <ConceptLink href={CONCEPT_URLS.monteCarlo}>Monte Carlo</ConceptLink> season, draw team strength θ from
         a <ConceptLink href={CONCEPT_URLS.betaDist}>Beta posterior</ConceptLink> (BASH Weighted and BASH Full-Strength Adj), pair
         remaining matchups via <ConceptLink href={CONCEPT_URLS.log5}>Bill James Log5</ConceptLink>, apply normalized
-        extra-time probabilities and 3-2-1 decompression, sample one of 6 outcomes plus an empirical goal margin, and
-        rank final standings using official BASH Rule 213 tiebreakers.
+        extra-time probabilities and 3-2-1 decompression, sample one of 6 outcomes plus an empirical goal margin, rank
+        final standings using official BASH Rule 213 tiebreakers, and play out the postseason bracket on an isolated
+        PRNG stream to compute round-by-round and Championship odds.
       </>
     ),
   },
@@ -107,7 +109,7 @@ const WORKFLOW_STEPS: ReadonlyArray<{ step: string; title: string; body: React.R
   {
     step: "06",
     title: "Deterministic historical matchday replay",
-    body: "Replay every completed matchday chronologically (10,000 runs for older dates, 100,000 for the immediately preceding matchday to prevent bye-week delta jitter) to generate the season trend charts and matchday-over-matchday change badges on demand.",
+    body: "Replay every completed matchday chronologically (10,000 runs for older dates, 100,000 for the immediately preceding matchday to prevent bye-week delta jitter) to generate the Season Trends charts (playoff odds and points vs. .500 pace at 1.5 pts/GP) and matchday-over-matchday change badges on demand.",
   },
 ]
 
@@ -276,6 +278,82 @@ const COVERAGE_RESULTS = [
   },
 ] as const
 
+const PLAYOFF_MODEL_RESULTS = [
+  {
+    model: "BASH Weighted (Default)",
+    fallAcc: "62.2%",
+    fallBrier: "0.23618",
+    fallLogLoss: "0.66525",
+    summerAcc: "61.9%",
+    summerBrier: "0.22693",
+    summerLogLoss: "0.64428",
+    highlight: true,
+  },
+  {
+    model: "BASH Full-Strength Adj",
+    fallAcc: "61.7%",
+    fallBrier: "0.23328",
+    fallLogLoss: "0.65873",
+    summerAcc: "61.9%",
+    summerBrier: "0.23092",
+    summerLogLoss: "0.65251",
+    highlight: false,
+  },
+  {
+    model: "SCS Classic (p225)",
+    fallAcc: "60.1%",
+    fallBrier: "0.23112",
+    fallLogLoss: "0.65428",
+    summerAcc: "59.8%",
+    summerBrier: "0.23319",
+    summerLogLoss: "0.66389",
+    highlight: false,
+  },
+  {
+    model: "50/50 Coin Flip",
+    fallAcc: "50.0%",
+    fallBrier: "0.25000",
+    fallLogLoss: "0.69315",
+    summerAcc: "50.0%",
+    summerBrier: "0.25000",
+    summerLogLoss: "0.69315",
+    highlight: false,
+  },
+] as const
+
+const PLAYOFF_ENVIRONMENT = [
+  {
+    metric: "Historical playoff games evaluated",
+    fall: "188 games (25 seasons)",
+    summer: "97 games (26 seasons)",
+  },
+  {
+    metric: "Total goals / game (Playoffs vs. Regular)",
+    fall: "5.94 vs. ~7.5 (−21%)",
+    summer: "10.15 vs. ~12.3 (−17%)",
+  },
+  {
+    metric: "Sudden-death overtime rate",
+    fall: "13.8% (vs. 7.5% reg OT)",
+    summer: "14.4% (vs. 5.5% reg OT)",
+  },
+  {
+    metric: "Mean dressed roster / team (Playoffs vs. Reg)",
+    fall: "13.41 vs. 11.09 (+2.32)",
+    summer: "10.40 vs. 8.77 (+1.63)",
+  },
+  {
+    metric: "Home-team vs. higher-seed game win rate",
+    fall: "51.6% home · 59.6% higher seed",
+    summer: "51.5% home · 62.9% higher seed",
+  },
+  {
+    metric: "#1 seed / top-rated team Cup win rate",
+    fall: "52.0% (13 / 25, Best-of-3)",
+    summer: "42.3% (11 / 26, Single-elim)",
+  },
+] as const
+
 const REFERENCES = [
   {
     category: "Sports Club Stats Archives (Ken Roberts)",
@@ -334,6 +412,12 @@ const REFERENCES = [
         href: "https://web.archive.org/web/20150418070648/http://207.56.97.150/articles/playoff2002.htm",
         detail:
           "Diamond Mind Baseball's classic exposition of Bill James's Log5 matchup formula and Monte Carlo playoff simulation caveats.",
+      },
+      {
+        title: "MoneyPuck — NHL Playoff & Stanley Cup Odds (Peter Tanner)",
+        href: "https://moneypuck.com/predictions.htm",
+        detail:
+          "Visual inspiration for BASH's concentric Championship Wheel (Make Playoffs inward to Win Cup) and points-above-.500-pace standings trend chart.",
       },
     ],
   },
@@ -1303,9 +1387,208 @@ export default function PlayoffOddCalculationsPage() {
             </div>
           </section>
 
-          {/* Section 8: Big Games, What-If & Noise Hygiene */}
+          {/* Section 8: Postseason Bracket Simulation & Championship Wheel */}
+          <section id="postseason" className="scroll-mt-20 space-y-6">
+            <ArticleHeading number="08" title="Postseason bracket simulation &amp; Championship Wheel" />
+            <p className="max-w-[68ch] text-pretty">
+              Once a Monte Carlo iteration resolves final regular-season seeds under Rule 213, the simulator immediately
+              plays out the postseason bracket using that iteration&apos;s sampled team strengths{" "}
+              <Var>θ</Var>
+              <sub>i</sub> (or fixed ratings in 50/50 and SCS Classic) on a dedicated, isolated PRNG stream (
+              <code className="rounded bg-muted px-1 py-0.5 text-[13px] text-foreground">seed ^ 0x9e3779b9</code>) so
+              postseason simulation never perturbs regular-season probabilities.
+            </p>
+
+            <div className="grid gap-4 sm:grid-cols-2">
+              <FormulaCard label="Single playoff game (Rule 411(b) sudden-death OT, no shootouts)">
+                <div className="flex items-center justify-center">
+                  <span>
+                    <Var>p</Var> ={" "}
+                    <Fraction
+                      num={
+                        <>
+                          <Var>θ</Var>
+                          <sub>A</sub>(1 − <Var>θ</Var>
+                          <sub>B</sub>)
+                        </>
+                      }
+                      den={
+                        <>
+                          <Var>θ</Var>
+                          <sub>A</sub>(1 − <Var>θ</Var>
+                          <sub>B</sub>) + <Var>θ</Var>
+                          <sub>B</sub>(1 − <Var>θ</Var>
+                          <sub>A</sub>)
+                        </>
+                      }
+                    />
+                  </span>
+                </div>
+                <p className="mt-2.5 text-center text-xs text-muted-foreground">
+                  Zero home-rink edge (<Var>HFA</Var> = 0.50); sudden-death 20-minute OT ensures every game decides a
+                  clean winner.
+                </p>
+              </FormulaCard>
+
+              <FormulaCard label="Best-of-3 series win probability (Fall Semifinals &amp; Finals)">
+                <div className="flex items-center justify-center">
+                  <span>
+                    <Var>P</Var>
+                    <sub>Bo3</sub>(<Var>p</Var>) = <Var>p</Var>
+                    <sup>2</sup>(3 − 2<Var>p</Var>)
+                  </span>
+                </div>
+                <p className="mt-2.5 text-center text-xs text-muted-foreground">
+                  Exact closed-form binomial series probability at 0–0 (a 60% game favorite becomes a 64.8% series
+                  favorite). Live partial series (e.g., 1–0) simulate remaining games directly.
+                </p>
+              </FormulaCard>
+            </div>
+
+            <p className="max-w-[68ch] text-pretty">
+              To verify how regular-season ratings generalize to BASH playoffs, we evaluated all{" "}
+              <strong className="font-semibold text-foreground tabular-nums">285</strong> decisive non-forfeit
+              historical playoff games in the BASH database (
+              <span className="tabular-nums font-medium text-foreground">188</span> Fall games across{" "}
+              <span className="tabular-nums font-medium text-foreground">25</span> seasons and{" "}
+              <span className="tabular-nums font-medium text-foreground">97</span> Summer games across{" "}
+              <span className="tabular-nums font-medium text-foreground">26</span> seasons), scoring every playoff game
+              strictly from end-of-regular-season ratings:
+            </p>
+
+            {/* Table 4: Empirical Playoff Environment */}
+            <div
+              tabIndex={0}
+              role="region"
+              aria-labelledby="table-playoff-env-caption"
+              className="overflow-x-auto rounded-xl border border-border bg-card focus-visible:outline-2 focus-visible:outline-primary"
+            >
+              <table className="w-full border-collapse text-left text-xs sm:text-[13px]">
+                <caption
+                  id="table-playoff-env-caption"
+                  className="border-b border-border bg-muted/40 px-4 py-2.5 text-left text-xs font-semibold text-foreground"
+                >
+                  Table 4 — Empirical BASH playoff environment across 51 completed postseasons (285 games)
+                </caption>
+                <thead>
+                  <tr className="border-b border-border bg-muted/20 text-muted-foreground">
+                    <th scope="col" className="px-4 py-2.5 font-semibold">
+                      Empirical metric
+                    </th>
+                    <th scope="col" className="px-4 py-2.5 font-semibold">
+                      BASH Fall (5v5, Bo3)
+                    </th>
+                    <th scope="col" className="px-4 py-2.5 font-semibold">
+                      BASH Summer (4v4, Single-elim)
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border/60">
+                  {PLAYOFF_ENVIRONMENT.map((row) => (
+                    <tr key={row.metric} className="hover:bg-muted/20">
+                      <th scope="row" className="px-4 py-2.5 font-medium text-foreground">
+                        {row.metric}
+                      </th>
+                      <td className="px-4 py-2.5 tabular-nums">{row.fall}</td>
+                      <td className="px-4 py-2.5 tabular-nums">{row.summer}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Table 5: Historical Playoff Accuracy by Model */}
+            <div
+              tabIndex={0}
+              role="region"
+              aria-labelledby="table-playoff-models-caption"
+              className="overflow-x-auto rounded-xl border border-border bg-card focus-visible:outline-2 focus-visible:outline-primary"
+            >
+              <table className="w-full border-collapse text-left text-xs sm:text-[13px]">
+                <caption
+                  id="table-playoff-models-caption"
+                  className="border-b border-border bg-muted/40 px-4 py-2.5 text-left text-xs font-semibold text-foreground"
+                >
+                  Table 5 — Out-of-sample playoff game accuracy &amp; calibration across 285 historical BASH playoff games
+                </caption>
+                <thead>
+                  <tr className="border-b border-border bg-muted/20 text-muted-foreground">
+                    <th scope="col" className="px-4 py-2.5 font-semibold">
+                      Model
+                    </th>
+                    <th scope="col" className="px-3 py-2.5 text-right font-semibold">
+                      Fall Acc
+                    </th>
+                    <th scope="col" className="px-3 py-2.5 text-right font-semibold">
+                      Fall Brier
+                    </th>
+                    <th scope="col" className="px-3 py-2.5 text-right font-semibold">
+                      Fall Log-Loss
+                    </th>
+                    <th scope="col" className="px-3 py-2.5 text-right font-semibold">
+                      Summer Acc
+                    </th>
+                    <th scope="col" className="px-3 py-2.5 text-right font-semibold">
+                      Summer Brier
+                    </th>
+                    <th scope="col" className="px-4 py-2.5 text-right font-semibold">
+                      Summer Log-Loss
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border/60">
+                  {PLAYOFF_MODEL_RESULTS.map((row) => (
+                    <tr
+                      key={row.model}
+                      className={row.highlight ? "bg-muted/40 font-medium text-foreground" : "hover:bg-muted/20"}
+                    >
+                      <th scope="row" className="px-4 py-2.5 font-medium text-foreground">
+                        {row.model}
+                      </th>
+                      <td className="px-3 py-2.5 text-right tabular-nums">{row.fallAcc}</td>
+                      <td className="px-3 py-2.5 text-right tabular-nums">{row.fallBrier}</td>
+                      <td className="px-3 py-2.5 text-right tabular-nums">{row.fallLogLoss}</td>
+                      <td className="px-3 py-2.5 text-right tabular-nums">{row.summerAcc}</td>
+                      <td className="px-3 py-2.5 text-right tabular-nums">{row.summerBrier}</td>
+                      <td className="px-4 py-2.5 text-right tabular-nums">{row.summerLogLoss}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="rounded-xl border border-border bg-muted/30 p-4 text-sm space-y-2.5 text-muted-foreground">
+              <p className="text-pretty">
+                <strong className="font-semibold text-foreground">Why Full-Strength shines in Fall playoffs:</strong>{" "}
+                Average dressed rosters jump from{" "}
+                <span className="tabular-nums font-medium text-foreground">11.09 → 13.41</span> players/team in Fall
+                playoffs (+2.32 players) and{" "}
+                <span className="tabular-nums font-medium text-foreground">8.77 → 10.40</span> in Summer. Because
+                short-bench regular-season disparities largely vanish once playoff rosters turn out in full,{" "}
+                <strong className="font-medium text-foreground">BASH Full-Strength Adj</strong> improves Fall playoff
+                Brier (<code className="rounded bg-muted px-1 py-0.5 text-[12px]">0.23328</code> vs.{" "}
+                <code className="rounded bg-muted px-1 py-0.5 text-[12px]">0.23618</code>) and Log-Loss (
+                <code className="rounded bg-muted px-1 py-0.5 text-[12px]">0.65873</code> vs.{" "}
+                <code className="rounded bg-muted px-1 py-0.5 text-[12px]">0.66525</code>) over observed{" "}
+                <strong className="font-medium text-foreground">BASH Weighted</strong> — making the model switcher
+                especially insightful on the Championship Wheel.
+              </p>
+              <p className="text-pretty">
+                <strong className="font-semibold text-foreground">Reading the Championship Wheel:</strong> Inspired by{" "}
+                <ConceptLink href="https://moneypuck.com/predictions.htm">MoneyPuck&apos;s</ConceptLink> concentric
+                wheel, each ring normalizes all teams&apos; probabilities for that round to 360° (from{" "}
+                <em>Make Playoffs</em> on the outside inward to <em>Win Cup</em> at the center), so stronger favorites
+                widen proportionally toward the trophy while longshots taper away. In Summer League (Rule 219), we
+                intentionally keep the outer <em>Make Playoffs</em> ring at{" "}
+                <span className="tabular-nums font-medium text-foreground">100%</span> for every team as a nod to
+                BASH&apos;s favorite Summer running joke before the inner bracket rings split contenders apart.
+              </p>
+            </div>
+          </section>
+
+          {/* Section 9: Big Games, What-If & Noise Hygiene */}
           <section id="big-games" className="scroll-mt-20 space-y-4">
-            <ArticleHeading number="08" title="Big Games, What-If &amp; noise hygiene" />
+            <ArticleHeading number="09" title="Big Games, What-If &amp; noise hygiene" />
             <ul className="max-w-[68ch] list-disc space-y-2.5 pl-5 text-pretty">
               <li>
                 <strong className="font-semibold text-foreground">Single-pass conditional tallying:</strong> Rather
@@ -1345,9 +1628,9 @@ export default function PlayoffOddCalculationsPage() {
             </ul>
           </section>
 
-          {/* Section 9: References */}
+          {/* Section 10: References */}
           <section id="references" className="scroll-mt-20 space-y-6">
-            <ArticleHeading number="09" title="References, archives &amp; further reading" />
+            <ArticleHeading number="10" title="References, archives &amp; further reading" />
             <p className="max-w-[68ch] text-pretty">
               All primary sources, Internet Archive captures, and published papers referenced during the design and
               verification of BASH&apos;s simulator:

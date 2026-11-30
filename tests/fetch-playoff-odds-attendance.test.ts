@@ -206,4 +206,160 @@ describe("fetchPlayoffOdds parallel attendance query", () => {
     expect(teamsBySlug.seals.attendanceTier).toBe("high")
     expect(teamsBySlug.seals.fullStrength).toBeLessThan(teamsBySlug.seals.strength)
   })
+
+  it("selects playoff bracket metadata in the same 3-query wave, retains tbd bracket games, and excludes seed-* placeholders", async () => {
+    const scheduleRows = [
+      {
+        id: "g1",
+        date: "2026-10-10",
+        time: "9:00am",
+        location: "The Lick",
+        away_slug: "kings",
+        away_name: "Kings",
+        home_slug: "seals",
+        home_name: "Seals",
+        away_score: 2,
+        home_score: 4,
+        status: "final",
+        is_overtime: false,
+        has_shootout: false,
+        is_forfeit: false,
+        is_playoff: false,
+        game_type: "regular",
+        bracket_round: null,
+        series_id: null,
+        series_game_number: null,
+      },
+      {
+        id: "g2",
+        date: "2026-10-17",
+        time: "9:00am",
+        location: "The Lick",
+        away_slug: "seals",
+        away_name: "Seals",
+        home_slug: "kings",
+        home_name: "Kings",
+        away_score: null,
+        home_score: null,
+        status: "upcoming",
+        is_overtime: false,
+        has_shootout: false,
+        is_forfeit: false,
+        is_playoff: false,
+        game_type: "regular",
+        bracket_round: null,
+        series_id: null,
+        series_game_number: null,
+      },
+      // Scheduled upcoming Bo3 final with tbd placeholders (must be retained for series-length inference)
+      {
+        id: "po1",
+        date: "2027-04-25",
+        time: "11:00am",
+        location: "The Lick",
+        away_slug: "tbd",
+        away_name: "TBD",
+        home_slug: "tbd",
+        home_name: "TBD",
+        away_score: null,
+        home_score: null,
+        status: "upcoming",
+        is_overtime: false,
+        has_shootout: false,
+        is_forfeit: false,
+        is_playoff: true,
+        game_type: "playoff",
+        bracket_round: "final",
+        series_id: "final",
+        series_game_number: 1,
+      },
+      {
+        id: "po2",
+        date: "2027-05-01",
+        time: "11:00am",
+        location: "The Lick",
+        away_slug: "tbd",
+        away_name: "TBD",
+        home_slug: "tbd",
+        home_name: "TBD",
+        away_score: null,
+        home_score: null,
+        status: "upcoming",
+        is_overtime: false,
+        has_shootout: false,
+        is_forfeit: false,
+        is_playoff: true,
+        game_type: "playoff",
+        bracket_round: "final",
+        series_id: "final",
+        series_game_number: 2,
+      },
+      {
+        id: "po3",
+        date: "2027-05-02",
+        time: "11:00am",
+        location: "The Lick",
+        away_slug: "tbd",
+        away_name: "TBD",
+        home_slug: "tbd",
+        home_name: "TBD",
+        away_score: null,
+        home_score: null,
+        status: "upcoming",
+        is_overtime: false,
+        has_shootout: false,
+        is_forfeit: false,
+        is_playoff: true,
+        game_type: "playoff",
+        bracket_round: "final",
+        series_id: "final",
+        series_game_number: 3,
+      },
+      // Legacy seed-* placeholder row must be excluded
+      {
+        id: "po-legacy",
+        date: "2027-04-20",
+        time: "11:00am",
+        location: "The Lick",
+        away_slug: "seed-1",
+        away_name: "Seed 1",
+        home_slug: "seed-2",
+        home_name: "Seed 2",
+        away_score: null,
+        home_score: null,
+        status: "upcoming",
+        is_overtime: false,
+        has_shootout: false,
+        is_forfeit: false,
+        is_playoff: true,
+        game_type: "playoff",
+        bracket_round: "semifinal",
+        series_id: "sf-a",
+        series_game_number: 1,
+      },
+    ]
+
+    mockRawSql
+      .mockResolvedValueOnce(scheduleRows)
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+
+    const snapshot = await fetchPlayoffOdds(null, "weighted")
+
+    expect(mockRawSql).toHaveBeenCalledTimes(3)
+    const scheduleSql = extractSqlText(mockRawSql.mock.calls[0][0])
+    expect(scheduleSql).toContain("g.bracket_round")
+    expect(scheduleSql).toContain("g.series_id")
+    expect(scheduleSql).toContain("g.series_game_number")
+
+    expect(snapshot.playoffGames).toHaveLength(3)
+    expect(snapshot.playoffGames?.map((g) => g.id)).toEqual(["po1", "po2", "po3"])
+    expect(snapshot.playoffGames?.[0]).toMatchObject({
+      awaySlug: "tbd",
+      homeSlug: "tbd",
+      bracketRound: "final",
+      seriesId: "final",
+      seriesGameNumber: 1,
+    })
+  })
 })

@@ -5,7 +5,13 @@ import { useSearchParams } from "next/navigation"
 import { ArrowLeft } from "lucide-react"
 import Link from "next/link"
 import { PlayoffOddsView } from "@/components/playoff-odds-view"
-import { isValidPlayoffOddsMode, type PlayoffOddsMode, type PlayoffOddsSnapshot } from "@/lib/playoff-odds-types"
+import {
+  isValidPlayoffOddsMode,
+  parsePlayoffOddsChartView,
+  type PlayoffOddsChartView,
+  type PlayoffOddsMode,
+  type PlayoffOddsSnapshot,
+} from "@/lib/playoff-odds-types"
 
 export function PlayoffOddsPageClient({
   initialData,
@@ -17,16 +23,22 @@ export function PlayoffOddsPageClient({
   const rawMode = searchParams.get("mode")
   const initialMode: PlayoffOddsMode = isValidPlayoffOddsMode(rawMode) ? rawMode : "weighted"
   const initialTeam = searchParams.get("team") || undefined
+  const initialChart = parsePlayoffOddsChartView(searchParams.get("chart"))
 
-  const handleUrlStateChange = useCallback((next: { mode: PlayoffOddsMode; team?: string }) => {
-    const params = new URLSearchParams(window.location.search)
-    if (next.mode !== "weighted") params.set("mode", next.mode)
-    else params.delete("mode")
-    if (next.team) params.set("team", next.team)
-    else params.delete("team")
-    const qs = params.toString()
-    window.history.replaceState(null, "", qs ? `/playoff-odds?${qs}` : "/playoff-odds")
-  }, [])
+  const handleUrlStateChange = useCallback(
+    (next: { mode: PlayoffOddsMode; team?: string; chart?: PlayoffOddsChartView }) => {
+      const params = new URLSearchParams(window.location.search)
+      if (next.mode !== "weighted") params.set("mode", next.mode)
+      else params.delete("mode")
+      if (next.team) params.set("team", next.team)
+      else params.delete("team")
+      if (next.chart === "wheel") params.set("chart", "wheel")
+      else params.delete("chart")
+      const qs = params.toString()
+      window.history.replaceState(null, "", qs ? `/playoff-odds?${qs}` : "/playoff-odds")
+    },
+    []
+  )
 
   const standingsHref =
     season && season !== "all" ? `/standings?season=${encodeURIComponent(season)}` : "/standings"
@@ -53,6 +65,7 @@ export function PlayoffOddsPageClient({
         season={season}
         initialMode={initialMode}
         initialTeam={initialTeam}
+        initialChart={initialChart}
         initialData={initialData}
         onUrlStateChange={handleUrlStateChange}
       />
