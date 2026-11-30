@@ -768,7 +768,7 @@ export function ThirdBaseTimeMachine({ initialPath }: { initialPath: string }) {
               <strong className="font-medium text-foreground">Archival adjustments:</strong> For privacy, emails, IPs, and some info were removed; missing images were restored from the Wayback Machine; and we restored headlines we could find from across seasons.
             </li>
             <li>
-              <strong className="font-medium text-foreground">Read-only snapshot:</strong> Some links/table functions are not &ldquo;live&rdquo; and no longer work. Message board pages reflect 2016 &amp; 2020 snapshots.
+              <strong className="font-medium text-foreground">Read-only snapshot:</strong> Some links/table functions do not work. Message board pages reflect 2016 &amp; 2020 snapshots.
             </li>
           </ul>
 
