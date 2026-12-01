@@ -1,12 +1,13 @@
 "use client"
 
 import { useEffect, useMemo, useRef, useState } from "react"
-import { ArrowRight, ChevronRight, Download, X } from "lucide-react"
+import { ArrowRight, Check, ChevronRight, Download, Share2, X } from "lucide-react"
 import { TeamLogo } from "@/components/team-logo"
 import { resolveTeamColor } from "@/lib/chart-colors"
 import { getTeamLogoUrl } from "@/lib/team-logos"
 import { getTeamLogoColor } from "@/lib/team-logo-colors"
 import { getOptimizedLogoUrl } from "@/lib/optimized-logo"
+import { errorMessage } from "@/lib/api-errors"
 import {
   annularSectorPath,
   computeLabelPlacement,
@@ -21,6 +22,8 @@ import { cn } from "@/lib/utils"
 import type { PlayoffOddsSnapshot, PlayoffRoundKey, TeamOddsRow } from "@/lib/playoff-odds-types"
 
 const VIEWBOX_SIZE = 720
+const PNG_EXPORT_SCALE = 2
+const PNG_EXPORT_SIZE = VIEWBOX_SIZE * PNG_EXPORT_SCALE
 const CX = VIEWBOX_SIZE / 2
 const CY = VIEWBOX_SIZE / 2
 const R_INNER = 52
@@ -28,6 +31,62 @@ const R_OUTER = 250
 const RING_GAP = 2.5
 const R_LOGO = 304
 const LOGO_RADIUS = 23
+const EXPORT_BASH_LOGO_URL = "/team-logos/bash_orange_transparent_1024.png"
+const EXPORT_BASH_LOGO_WIDTH = 166
+const EXPORT_BASH_LOGO_HEIGHT = 166
+const EXPORT_BASH_LOGO_MARGIN = 10
+const EXPORT_BASH_LOGO_OPACITY = "0.35"
+const EXPORT_BASH_LOGO_X = VIEWBOX_SIZE - EXPORT_BASH_LOGO_MARGIN - EXPORT_BASH_LOGO_WIDTH
+const EXPORT_BASH_LOGO_Y = VIEWBOX_SIZE - EXPORT_BASH_LOGO_MARGIN - EXPORT_BASH_LOGO_HEIGHT
+const EXPORT_META_LEFT_X = 16
+const EXPORT_AS_OF_Y = VIEWBOX_SIZE - 30
+const EXPORT_DATE_BASELINE_Y = VIEWBOX_SIZE - 14
+
+function formatSvgExportDate(date: Date): string {
+  const month = date.getMonth() + 1
+  const day = date.getDate()
+  const year = String(date.getFullYear()).slice(-2)
+  return `${month}/${day}/${year}`
+}
+
+function getIsoWeekMondayKey(dateStr: string): string | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return null
+  const [y, m, d] = dateStr.split("-").map(Number)
+  const dt = new Date(Date.UTC(y, m - 1, d))
+  const day = dt.getUTCDay()
+  const diff = dt.getUTCDate() - day + (day === 0 ? -6 : 1)
+  dt.setUTCDate(diff)
+  return dt.toISOString().slice(0, 10)
+}
+
+export function computeExportAsOfLabel(
+  snapshot: PlayoffOddsSnapshot,
+  isWhatIfActive: boolean
+): string {
+  if (!isWhatIfActive && snapshot.gamesRemaining === 0) {
+    if (snapshot.championSlug) return "Data as of: Final"
+    if (snapshot.playoffGames?.some((g) => g.status === "final")) {
+      return "Data as of: Playoffs"
+    }
+  }
+
+  const weekKeys = new Set<string>()
+  for (const g of snapshot.regularGames ?? []) {
+    if (g.status !== "final") continue
+    const wk = getIsoWeekMondayKey(g.date)
+    if (wk) weekKeys.add(wk)
+  }
+  if (weekKeys.size === 0) {
+    for (const pt of snapshot.timeline ?? []) {
+      const wk = getIsoWeekMondayKey(pt.date)
+      if (wk) weekKeys.add(wk)
+    }
+  }
+
+  const base =
+    weekKeys.size > 0 ? `Data as of: Week ${weekKeys.size}` : "Data as of: Preseason"
+  return isWhatIfActive ? `${base} (What-If)` : base
+}
 
 const SVG_EXPORT_TOKEN_HEX: Record<string, string> = {
   "var(--card)": "#ffffff",
@@ -48,9 +107,14 @@ function blobToDataUrl(blob: Blob): Promise<string> {
   })
 }
 
-async function serializeStandaloneWheelSvg(svgEl: SVGSVGElement): Promise<string> {
+async function serializeStandaloneWheelSvg(
+  svgEl: SVGSVGElement,
+  asOfLabel: string
+): Promise<string> {
   const clone = svgEl.cloneNode(true) as SVGSVGElement
-  clone.setAttribute("xmlns", "http://www.w3.org/2000/svg")
+  if (!clone.hasAttribute("xmlns") && clone.namespaceURI !== "http://www.w3.org/2000/svg") {
+    clone.setAttribute("xmlns", "http://www.w3.org/2000/svg")
+  }
   clone.setAttribute("width", String(VIEWBOX_SIZE))
   clone.setAttribute("height", String(VIEWBOX_SIZE))
   clone.setAttribute("viewBox", `0 0 ${VIEWBOX_SIZE} ${VIEWBOX_SIZE}`)
@@ -89,17 +153,36 @@ async function serializeStandaloneWheelSvg(svgEl: SVGSVGElement): Promise<string
     return pending
   }
 
-  await Promise.all(
-    imageEls.map(async (img) => {
-      const href = img.getAttribute("href") ?? img.getAttribute("xlink:href")
-      if (!href || href.startsWith("data:")) return
-      const dataUrl = await fetchAsDataUrl(href)
-      if (dataUrl) {
-        img.setAttribute("href", dataUrl)
-        img.removeAttribute("xlink:href")
-      }
-    })
-  )
+  const [, bashLogoDataUrl] = await Promise.all([
+    Promise.all(
+      imageEls.map(async (img) => {
+        const exportSrc = img.getAttribute("data-export-src")
+        img.removeAttribute("data-export-src")
+        const fallbackHref = img.getAttribute("href") ?? img.getAttribute("xlink:href")
+        const primaryHref = exportSrc ?? fallbackHref
+        if (!primaryHref) {
+          img.remove()
+          return
+        }
+        if (primaryHref.startsWith("data:")) return
+
+        let dataUrl = await fetchAsDataUrl(primaryHref)
+        if (!dataUrl && fallbackHref && fallbackHref !== primaryHref) {
+          dataUrl = fallbackHref.startsWith("data:")
+            ? fallbackHref
+            : await fetchAsDataUrl(fallbackHref)
+        }
+        if (dataUrl) {
+          img.setAttribute("href", dataUrl)
+          img.removeAttribute("xlink:href")
+        } else {
+          // Strip unresolved external <image> so blob: SVG never fails decode or taints <canvas>
+          img.remove()
+        }
+      })
+    ),
+    fetchAsDataUrl(EXPORT_BASH_LOGO_URL),
+  ])
 
   const svgNs = "http://www.w3.org/2000/svg"
   const defs = document.createElementNS(svgNs, "defs")
@@ -107,6 +190,14 @@ async function serializeStandaloneWheelSvg(svgEl: SVGSVGElement): Promise<string
   styleEl.textContent =
     ".team-logo-artwork{filter:drop-shadow(-1px 0 0 #ffffff) drop-shadow(1px 0 0 #ffffff) drop-shadow(0 -1px 0 #ffffff) drop-shadow(0 1px 0 #ffffff);}.tabular-nums{font-variant-numeric:tabular-nums;}"
   defs.appendChild(styleEl)
+
+  const grayscaleFilter = document.createElementNS(svgNs, "filter")
+  grayscaleFilter.setAttribute("id", "bash-export-grayscale")
+  const colorMatrix = document.createElementNS(svgNs, "feColorMatrix")
+  colorMatrix.setAttribute("type", "saturate")
+  colorMatrix.setAttribute("values", "0")
+  grayscaleFilter.appendChild(colorMatrix)
+  defs.appendChild(grayscaleFilter)
 
   const bgRect = document.createElementNS(svgNs, "rect")
   bgRect.setAttribute("x", "0")
@@ -118,8 +209,89 @@ async function serializeStandaloneWheelSvg(svgEl: SVGSVGElement): Promise<string
   clone.insertBefore(bgRect, clone.firstChild)
   clone.insertBefore(defs, clone.firstChild)
 
+  if (bashLogoDataUrl) {
+    const bashLogoEl = document.createElementNS(svgNs, "image")
+    bashLogoEl.setAttribute("data-export-bash-logo", "true")
+    bashLogoEl.setAttribute("href", bashLogoDataUrl)
+    bashLogoEl.setAttribute("x", String(EXPORT_BASH_LOGO_X))
+    bashLogoEl.setAttribute("y", String(EXPORT_BASH_LOGO_Y))
+    bashLogoEl.setAttribute("width", String(EXPORT_BASH_LOGO_WIDTH))
+    bashLogoEl.setAttribute("height", String(EXPORT_BASH_LOGO_HEIGHT))
+    bashLogoEl.setAttribute("preserveAspectRatio", "xMidYMid meet")
+    bashLogoEl.setAttribute("filter", "url(#bash-export-grayscale)")
+    bashLogoEl.setAttribute("opacity", EXPORT_BASH_LOGO_OPACITY)
+    // Paint watermark behind wheel rings, ticks, and orbiting team badges
+    bgRect.after(bashLogoEl)
+  }
+
+  const asOfEl = document.createElementNS(svgNs, "text")
+  asOfEl.setAttribute("data-export-as-of", "true")
+  asOfEl.setAttribute("x", String(EXPORT_META_LEFT_X))
+  asOfEl.setAttribute("y", String(EXPORT_AS_OF_Y))
+  asOfEl.setAttribute("text-anchor", "start")
+  asOfEl.setAttribute("fill", "#334155")
+  asOfEl.setAttribute("font-size", "12")
+  asOfEl.setAttribute("font-weight", "600")
+  asOfEl.textContent = asOfLabel
+  clone.appendChild(asOfEl)
+
+  const dateEl = document.createElementNS(svgNs, "text")
+  dateEl.setAttribute("data-export-date", "true")
+  dateEl.setAttribute("x", String(EXPORT_META_LEFT_X))
+  dateEl.setAttribute("y", String(EXPORT_DATE_BASELINE_Y))
+  dateEl.setAttribute("text-anchor", "start")
+  dateEl.setAttribute("fill", "#64748b")
+  dateEl.setAttribute("font-size", "11")
+  dateEl.setAttribute("font-weight", "500")
+  dateEl.setAttribute("class", "tabular-nums")
+  dateEl.textContent = formatSvgExportDate(new Date())
+  clone.appendChild(dateEl)
+
   const serialized = new XMLSerializer().serializeToString(clone)
   return `<?xml version="1.0" encoding="UTF-8"?>\n${serialized}`
+}
+
+async function renderWheelSvgToPngBlob(svgText: string): Promise<Blob> {
+  const svgBlob = new Blob([svgText], { type: "image/svg+xml;charset=utf-8" })
+  const svgUrl = URL.createObjectURL(svgBlob)
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const image = new Image()
+      image.decoding = "sync"
+      image.onload = () => resolve(image)
+      image.onerror = () => reject(new Error("Failed to decode Championship Wheel SVG"))
+      image.src = svgUrl
+    })
+    if (typeof img.decode === "function") {
+      try {
+        await img.decode()
+      } catch {
+        // onload already fired; proceed to drawImage if decode rejects in older engines
+      }
+    }
+
+    const canvas = document.createElement("canvas")
+    canvas.width = PNG_EXPORT_SIZE
+    canvas.height = PNG_EXPORT_SIZE
+    const ctx = canvas.getContext("2d")
+    if (!ctx) throw new Error("Canvas 2D context unavailable")
+
+    ctx.fillStyle = "#ffffff"
+    ctx.fillRect(0, 0, PNG_EXPORT_SIZE, PNG_EXPORT_SIZE)
+    ctx.drawImage(img, 0, 0, PNG_EXPORT_SIZE, PNG_EXPORT_SIZE)
+
+    return await new Promise<Blob>((resolve, reject) => {
+      canvas.toBlob(
+        (blob) => {
+          if (blob) resolve(blob)
+          else reject(new Error("Failed to encode Championship Wheel PNG"))
+        },
+        "image/png"
+      )
+    })
+  } finally {
+    URL.revokeObjectURL(svgUrl)
+  }
 }
 
 function estimatePillWidth(label: string): number {
@@ -188,7 +360,10 @@ export function PlayoffOddsWheel({
 }) {
   const svgRef = useRef<SVGSVGElement | null>(null)
   const lastPointerType = useRef<string | null>(null)
-  const [isExportingSvg, setIsExportingSvg] = useState(false)
+  const shareResetTimerRef = useRef<number | null>(null)
+  const [isExportingPng, setIsExportingPng] = useState(false)
+  const [shareCopied, setShareCopied] = useState(false)
+  const [exportError, setExportError] = useState<string | null>(null)
   const [activeSliceKey, setActiveSliceKey] = useState<{
     roundKey: PlayoffRoundKey
     slug: string
@@ -347,6 +522,14 @@ export function PlayoffOddsWheel({
     return () => document.removeEventListener("keydown", onDocumentKeyDown)
   }, [hasActiveWheelState, onHighlight])
 
+  useEffect(() => {
+    return () => {
+      if (shareResetTimerRef.current !== null) {
+        window.clearTimeout(shareResetTimerRef.current)
+      }
+    }
+  }, [])
+
   if (!hasWheelData) {
     return (
       <section aria-label="Championship probability wheel">
@@ -427,25 +610,101 @@ export function PlayoffOddsWheel({
     centerTeam && centerRawLogo ? getOptimizedLogoUrl(centerRawLogo, 48) : null
   const centerBadgeColor = centerTeam ? getTeamLogoColor(centerTeam.slug) : null
 
-  const handleDownloadSvg = async () => {
+  const generateWheelPng = async (): Promise<{ pngBlob: Blob; filename: string } | null> => {
     const svgEl = svgRef.current
-    if (!svgEl || isExportingSvg) return
-    setIsExportingSvg(true)
+    if (!svgEl) return null
+    const asOfLabel = computeExportAsOfLabel(snapshot, isWhatIfActive)
+    const svgText = await serializeStandaloneWheelSvg(svgEl, asOfLabel)
+    const pngBlob = await renderWheelSvgToPngBlob(svgText)
+    const safeSeason =
+      snapshot.seasonId.replace(/[^a-z0-9_-]+/gi, "-").replace(/^-|-$/g, "") || "season"
+    return { pngBlob, filename: `bash-championship-wheel-${safeSeason}.png` }
+  }
+
+  const triggerBlobDownload = (blob: Blob, filename: string) => {
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement("a")
+    link.href = url
+    link.download = filename
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+  }
+
+  const markShareCopied = () => {
+    setShareCopied(true)
+    if (shareResetTimerRef.current !== null) {
+      window.clearTimeout(shareResetTimerRef.current)
+    }
+    shareResetTimerRef.current = window.setTimeout(() => {
+      setShareCopied(false)
+      shareResetTimerRef.current = null
+    }, 2000)
+  }
+
+  const handleShareWheel = async () => {
+    if (!svgRef.current || isExportingPng) return
+    setIsExportingPng(true)
+    setExportError(null)
     try {
-      const svgText = await serializeStandaloneWheelSvg(svgEl)
-      const blob = new Blob([svgText], { type: "image/svg+xml;charset=utf-8" })
-      const url = URL.createObjectURL(blob)
-      const safeSeason =
-        snapshot.seasonId.replace(/[^a-z0-9_-]+/gi, "-").replace(/^-|-$/g, "") || "season"
-      const link = document.createElement("a")
-      link.href = url
-      link.download = `bash-championship-wheel-${safeSeason}.svg`
-      document.body.appendChild(link)
-      link.click()
-      link.remove()
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+      const result = await generateWheelPng()
+      if (!result) return
+      const { pngBlob, filename } = result
+      const title = `${snapshot.seasonName} Championship Odds`
+
+      // 1. Native Web Share Sheet with PNG file (iOS Safari, Android Chrome, macOS Safari on HTTPS)
+      if (typeof navigator.share === "function" && typeof File !== "undefined") {
+        const pngFile = new File([pngBlob], filename, { type: "image/png" })
+        const shareData: ShareData = { files: [pngFile], title }
+        const canShareFiles =
+          typeof navigator.canShare === "function" ? navigator.canShare(shareData) : false
+        if (canShareFiles) {
+          try {
+            await navigator.share(shareData)
+            return
+          } catch (err) {
+            if (err instanceof DOMException && err.name === "AbortError") return
+          }
+        }
+      }
+
+      // 2. Copy PNG image directly to clipboard (desktop browsers on HTTPS)
+      if (
+        navigator.clipboard &&
+        typeof navigator.clipboard.write === "function" &&
+        typeof ClipboardItem !== "undefined"
+      ) {
+        try {
+          await navigator.clipboard.write([new ClipboardItem({ "image/png": pngBlob })])
+          markShareCopied()
+          return
+        } catch {
+          // Fall through to direct PNG download
+        }
+      }
+
+      // 3. Universal fallback (e.g. non-HTTPS local LAN preview): download the PNG
+      triggerBlobDownload(pngBlob, filename)
+    } catch (err) {
+      setExportError(errorMessage(err, "Could not share PNG. Please try again."))
     } finally {
-      setIsExportingSvg(false)
+      setIsExportingPng(false)
+    }
+  }
+
+  const handleDownloadPng = async () => {
+    if (!svgRef.current || isExportingPng) return
+    setIsExportingPng(true)
+    setExportError(null)
+    try {
+      const result = await generateWheelPng()
+      if (!result) return
+      triggerBlobDownload(result.pngBlob, result.filename)
+    } catch (err) {
+      setExportError(errorMessage(err, "Could not export PNG. Please try again."))
+    } finally {
+      setIsExportingPng(false)
     }
   }
 
@@ -469,18 +728,41 @@ export function PlayoffOddsWheel({
             </p>
           )}
         </div>
-        <button
-          type="button"
-          onClick={handleDownloadSvg}
-          disabled={isExportingSvg}
-          title="Download Championship Wheel as SVG"
-          aria-label="Download Championship Wheel SVG"
-          className="ml-auto inline-flex shrink-0 cursor-pointer items-center gap-1 rounded border border-border/50 bg-card px-1.5 py-0.5 text-[10px] font-medium leading-none text-muted-foreground/80 transition-colors hover:bg-muted/60 hover:text-foreground disabled:cursor-wait disabled:opacity-50"
-        >
-          <Download className="h-2.5 w-2.5" aria-hidden="true" />
-          <span>SVG</span>
-        </button>
+        <div className="ml-auto flex shrink-0 items-center gap-1.5">
+          <button
+            type="button"
+            onClick={handleShareWheel}
+            disabled={isExportingPng}
+            title={shareCopied ? "Image copied!" : "Share Championship Wheel PNG"}
+            aria-label="Share Championship Wheel"
+            className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded border border-border/50 bg-card px-1.5 py-0.5 text-[10px] font-medium leading-none text-muted-foreground/80 transition-colors hover:bg-muted/60 hover:text-foreground disabled:cursor-wait disabled:opacity-50"
+          >
+            {shareCopied ? (
+              <Check className="h-2.5 w-2.5 text-emerald-600" aria-hidden="true" />
+            ) : (
+              <Share2 className="h-2.5 w-2.5" aria-hidden="true" />
+            )}
+            <span>{shareCopied ? "Copied" : "Share"}</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleDownloadPng}
+            disabled={isExportingPng}
+            title="Download Championship Wheel as PNG"
+            aria-label="Download Championship Wheel PNG"
+            className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded border border-border/50 bg-card px-1.5 py-0.5 text-[10px] font-medium leading-none text-muted-foreground/80 transition-colors hover:bg-muted/60 hover:text-foreground disabled:cursor-wait disabled:opacity-50"
+          >
+            <Download className="h-2.5 w-2.5" aria-hidden="true" />
+            <span>PNG</span>
+          </button>
+        </div>
       </div>
+
+      {exportError && (
+        <p role="alert" className="text-[11px] font-medium text-destructive">
+          {exportError}
+        </p>
+      )}
 
       <div className="rounded-lg border border-border/60 bg-card p-3 sm:p-4">
         <div
@@ -645,6 +927,7 @@ export function PlayoffOddsWheel({
                         )}
                         <image
                           href={centerLogoUrl}
+                          data-export-src={centerRawLogo ?? undefined}
                           x={CX - 13}
                           y={CY - 27}
                           width={26}
@@ -772,6 +1055,7 @@ export function PlayoffOddsWheel({
                           )}
                           <image
                             href={logoUrl!}
+                            data-export-src={rawUrl ?? undefined}
                             x={logoCenter.x - 18}
                             y={logoCenter.y - 18}
                             width={36}

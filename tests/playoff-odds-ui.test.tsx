@@ -8,9 +8,12 @@ import { PlayoffOddsMethodology } from "@/components/playoff-odds-methodology"
 import PlayoffOddCalculationsPage from "@/app/about/playoff-odd-calculations/page"
 import { PlayoffOddsTable } from "@/components/playoff-odds-table"
 import { PlayoffOddsView } from "@/components/playoff-odds-view"
+import { computeExportAsOfLabel } from "@/components/playoff-odds-wheel"
 import { StandingsContent } from "@/components/standings-content"
 import { TeamOddsPanel } from "@/components/team-odds-panel"
 import { GET as getPlayoffOddsApi } from "@/app/api/bash/playoff-odds/route"
+import { generateMetadata as generatePlayoffOddsMetadata } from "@/app/playoff-odds/page"
+import { generateMetadata as generateStandingsMetadata } from "@/app/standings/page"
 import type { BigGameImpact, BigGameOutcomeCell, PlayoffOddsSnapshot, PlayoffSimGame } from "@/lib/playoff-odds-types"
 import type { BashGame, Standing } from "@/app/api/bash/route"
 
@@ -2171,7 +2174,7 @@ describe("PlayoffOddsView & StandingsContent Integration", () => {
     }
   })
 
-  it("downloads a standalone SVG of the Championship Wheel with resolved theme colors and inlined logos", async () => {
+  it("downloads a 1440x1440 PNG of the Championship Wheel with BASH logo, week/date stamp, and inlined logos", async () => {
     await act(async () => {
       root.render(
         <PlayoffOddsView season="bash-2026-2027" initialChart="wheel" initialData={sampleSnapshot} />
@@ -2179,29 +2182,67 @@ describe("PlayoffOddsView & StandingsContent Integration", () => {
     })
 
     const downloadBtn = container.querySelector(
-      'button[aria-label="Download Championship Wheel SVG"]'
+      'button[aria-label="Download Championship Wheel PNG"]'
     ) as HTMLButtonElement
     expect(downloadBtn).toBeTruthy()
 
-    let capturedBlob: Blob | null = null
+    const capturedBlobs: Blob[] = []
     let capturedDownloadName = ""
+    let capturedCanvasWidth = 0
+    let capturedCanvasHeight = 0
+    const drawImageSpy = vi.fn()
+    const fillRectSpy = vi.fn()
+
     const origCreateObjectURL = URL.createObjectURL
     const origRevokeObjectURL = URL.revokeObjectURL
+    const origImage = globalThis.Image
+    const origGetContext = HTMLCanvasElement.prototype.getContext
+    const origToBlob = HTMLCanvasElement.prototype.toBlob
+    const origClick = HTMLAnchorElement.prototype.click
+
     const createUrlSpy = vi.fn((blob: Blob) => {
-      capturedBlob = blob
-      return "blob:wheel-svg-test"
+      capturedBlobs.push(blob)
+      return `blob:wheel-export-${capturedBlobs.length}`
     })
     const revokeUrlSpy = vi.fn()
     URL.createObjectURL = createUrlSpy
     URL.revokeObjectURL = revokeUrlSpy
 
-    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      new Response(new Uint8Array([137, 80, 78, 71]), {
-        status: 200,
-        headers: { "Content-Type": "image/png" },
-      })
+    class MockImage {
+      decoding = ""
+      onload: (() => void) | null = null
+      onerror: (() => void) | null = null
+      set src(_val: string) {
+        queueMicrotask(() => this.onload?.())
+      }
+      decode() {
+        return Promise.resolve()
+      }
+    }
+    globalThis.Image = MockImage as unknown as typeof Image
+
+    HTMLCanvasElement.prototype.getContext = vi.fn(function (this: HTMLCanvasElement) {
+      capturedCanvasWidth = this.width
+      capturedCanvasHeight = this.height
+      return {
+        fillStyle: "",
+        fillRect: fillRectSpy,
+        drawImage: drawImageSpy,
+      } as unknown as CanvasRenderingContext2D
+    }) as unknown as typeof HTMLCanvasElement.prototype.getContext
+
+    HTMLCanvasElement.prototype.toBlob = vi.fn(function (cb: BlobCallback, type?: string) {
+      cb(new Blob([new Uint8Array([137, 80, 78, 71])], { type: type ?? "image/png" }))
+    })
+
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(() =>
+      Promise.resolve(
+        new Response(new Uint8Array([137, 80, 78, 71]), {
+          status: 200,
+          headers: { "Content-Type": "image/png" },
+        })
+      )
     )
-    const origClick = HTMLAnchorElement.prototype.click
     const anchorClickSpy = vi.fn(function (this: HTMLAnchorElement) {
       capturedDownloadName = this.download
     })
@@ -2211,29 +2252,367 @@ describe("PlayoffOddsView & StandingsContent Integration", () => {
       await act(async () => {
         downloadBtn.click()
         await new Promise<void>((r) => {
-          setTimeout(r, 20)
+          setTimeout(r, 40)
         })
       })
 
-      expect(createUrlSpy).toHaveBeenCalledTimes(1)
+      expect(createUrlSpy).toHaveBeenCalledTimes(2)
       expect(anchorClickSpy).toHaveBeenCalledTimes(1)
-      expect(capturedDownloadName).toBe("bash-championship-wheel-bash-2026-2027.svg")
-      expect(capturedBlob).toBeTruthy()
+      expect(capturedDownloadName).toBe("bash-championship-wheel-bash-2026-2027.png")
+      expect(capturedCanvasWidth).toBe(1440)
+      expect(capturedCanvasHeight).toBe(1440)
+      expect(fillRectSpy).toHaveBeenCalledWith(0, 0, 1440, 1440)
+      expect(drawImageSpy).toHaveBeenCalledWith(expect.any(MockImage), 0, 0, 1440, 1440)
+
+      const svgBlob = capturedBlobs[0]
+      const pngBlob = capturedBlobs[1]
+      expect(svgBlob?.type).toContain("image/svg+xml")
+      expect(pngBlob?.type).toBe("image/png")
 
       const svgText = await new Promise<string>((resolve, reject) => {
         const reader = new FileReader()
         reader.onload = () => resolve(String(reader.result ?? ""))
         reader.onerror = () => reject(reader.error)
-        reader.readAsText(capturedBlob!)
+        reader.readAsText(svgBlob)
       })
+      const now = new Date()
+      const expectedDate = `${now.getMonth() + 1}/${now.getDate()}/${String(now.getFullYear()).slice(-2)}`
       expect(svgText).toContain('xmlns="http://www.w3.org/2000/svg"')
       expect(svgText).toContain('viewBox="0 0 720 720"')
+      expect(svgText).toContain('width="720"')
+      expect(svgText).toContain('height="720"')
       expect(svgText).toContain(".team-logo-artwork")
       expect(svgText).not.toContain("var(--")
       expect(svgText).toContain("data:image/png;base64,")
+      expect(svgText).toContain('data-export-bash-logo="true"')
+      expect(svgText).toContain('x="544"')
+      expect(svgText).toContain('y="544"')
+      expect(svgText).toContain('width="166"')
+      expect(svgText).toContain('height="166"')
+      expect(svgText).toContain('id="bash-export-grayscale"')
+      expect(svgText).toContain('filter="url(#bash-export-grayscale)"')
+      expect(svgText).toContain('opacity="0.35"')
+      // Watermark must paint behind wheel slices so it never covers orbiting team logos
+      expect(svgText.indexOf('data-export-bash-logo="true"')).toBeLessThan(svgText.indexOf("<path"))
+      expect(svgText).toContain('data-export-as-of="true"')
+      expect(svgText).toContain(">Data as of: Week ")
+      expect(svgText).toContain('data-export-date="true"')
+      expect(svgText).toContain('x="16"')
+      expect(svgText).toContain(`>${expectedDate}</text>`)
+      expect(fetchSpy).toHaveBeenCalledWith("/team-logos/bash_orange_transparent_1024.png")
     } finally {
       URL.createObjectURL = origCreateObjectURL
       URL.revokeObjectURL = origRevokeObjectURL
+      globalThis.Image = origImage
+      HTMLCanvasElement.prototype.getContext = origGetContext
+      HTMLCanvasElement.prototype.toBlob = origToBlob
+      HTMLAnchorElement.prototype.click = origClick
+      fetchSpy.mockRestore()
+    }
+  })
+
+  it("computes export as-of labels across Preseason, Week N, What-If, Playoffs, and Final states", () => {
+    const baseGame: PlayoffSimGame = sampleSnapshot.regularGames[0]
+    const preseasonSnap: PlayoffOddsSnapshot = {
+      ...sampleSnapshot,
+      gamesPlayed: 0,
+      gamesRemaining: 10,
+      championSlug: null,
+      regularGames: [{ ...baseGame, status: "upcoming", date: "2026-10-10" }],
+      timeline: [],
+    }
+    expect(computeExportAsOfLabel(preseasonSnap, false)).toBe("Data as of: Preseason")
+    expect(computeExportAsOfLabel(preseasonSnap, true)).toBe("Data as of: Preseason (What-If)")
+
+    // Two final games on Saturday & Sunday of the same week count as 1 week; next Saturday is Week 2
+    const week2Snap: PlayoffOddsSnapshot = {
+      ...sampleSnapshot,
+      gamesRemaining: 6,
+      championSlug: null,
+      regularGames: [
+        { ...baseGame, id: "g1", status: "final", date: "2026-10-10" },
+        { ...baseGame, id: "g2", status: "final", date: "2026-10-11" },
+        { ...baseGame, id: "g3", status: "final", date: "2026-10-17" },
+      ],
+    }
+    expect(computeExportAsOfLabel(week2Snap, false)).toBe("Data as of: Week 2")
+    expect(computeExportAsOfLabel(week2Snap, true)).toBe("Data as of: Week 2 (What-If)")
+
+    const playoffsSnap: PlayoffOddsSnapshot = {
+      ...week2Snap,
+      gamesRemaining: 0,
+      championSlug: null,
+      playoffGames: [
+        {
+          id: "po1",
+          date: "2026-12-05",
+          awaySlug: "yetis",
+          homeSlug: "loons",
+          awayScore: 4,
+          homeScore: 2,
+          status: "final",
+          bracketRound: "semifinal",
+          seriesId: "sf-a",
+          seriesGameNumber: 1,
+        },
+      ],
+    }
+    expect(computeExportAsOfLabel(playoffsSnap, false)).toBe("Data as of: Playoffs")
+
+    const finalSnap: PlayoffOddsSnapshot = {
+      ...playoffsSnap,
+      championSlug: "yetis",
+    }
+    expect(computeExportAsOfLabel(finalSnap, false)).toBe("Data as of: Final")
+  })
+
+  it("falls back to href or strips unresolved logos and surfaces an alert if PNG export fails", async () => {
+    await act(async () => {
+      root.render(
+        <PlayoffOddsView season="bash-2026-2027" initialChart="wheel" initialData={sampleSnapshot} />
+      )
+    })
+
+    const downloadBtn = container.querySelector(
+      'button[aria-label="Download Championship Wheel PNG"]'
+    ) as HTMLButtonElement
+    expect(downloadBtn).toBeTruthy()
+
+    const capturedBlobs: Blob[] = []
+    const origCreateObjectURL = URL.createObjectURL
+    const origRevokeObjectURL = URL.revokeObjectURL
+    const origImage = globalThis.Image
+    const origGetContext = HTMLCanvasElement.prototype.getContext
+    const origToBlob = HTMLCanvasElement.prototype.toBlob
+
+    URL.createObjectURL = vi.fn((blob: Blob) => {
+      capturedBlobs.push(blob)
+      return `blob:wheel-err-${capturedBlobs.length}`
+    })
+    URL.revokeObjectURL = vi.fn()
+    class MockImage {
+      decoding = ""
+      onload: (() => void) | null = null
+      onerror: (() => void) | null = null
+      set src(_val: string) {
+        queueMicrotask(() => this.onload?.())
+      }
+      decode() {
+        return Promise.resolve()
+      }
+    }
+    globalThis.Image = MockImage as unknown as typeof Image
+    HTMLCanvasElement.prototype.getContext = vi.fn(
+      () =>
+        ({
+          fillStyle: "",
+          fillRect: vi.fn(),
+          drawImage: vi.fn(),
+        }) as unknown as CanvasRenderingContext2D
+    ) as unknown as typeof HTMLCanvasElement.prototype.getContext
+    // Simulate canvas.toBlob returning null to trigger export error handling
+    HTMLCanvasElement.prototype.toBlob = vi.fn((cb: BlobCallback) => cb(null))
+
+    // Fail all logo fetches so fallback is attempted and unresolved <image> elements are stripped
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 404 }))
+
+    try {
+      await act(async () => {
+        downloadBtn.click()
+        await new Promise<void>((r) => {
+          setTimeout(r, 40)
+        })
+      })
+
+      const alertEl = container.querySelector('[role="alert"]')
+      expect(alertEl?.textContent).toContain("Failed to encode Championship Wheel PNG")
+      expect(downloadBtn.disabled).toBe(false)
+
+      const svgBlob = capturedBlobs[0]
+      expect(svgBlob).toBeTruthy()
+      const svgText = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader()
+        reader.onload = () => resolve(String(reader.result ?? ""))
+        reader.onerror = () => reject(reader.error)
+        reader.readAsText(svgBlob)
+      })
+      // No unresolved external <image> URLs remain in the serialized SVG
+      expect(svgText).not.toContain("<image")
+    } finally {
+      URL.createObjectURL = origCreateObjectURL
+      URL.revokeObjectURL = origRevokeObjectURL
+      globalThis.Image = origImage
+      HTMLCanvasElement.prototype.getContext = origGetContext
+      HTMLCanvasElement.prototype.toBlob = origToBlob
+      fetchSpy.mockRestore()
+    }
+  })
+
+  it("wires chart=wheel OpenGraph metadata on /playoff-odds and /standings?view=odds", async () => {
+    const wheelMeta = await generatePlayoffOddsMetadata({
+      searchParams: Promise.resolve({ chart: "wheel", season: "bash-2026-2027", mode: "full_strength" }),
+    })
+    expect(wheelMeta.title).toBe("Championship Odds")
+    expect(wheelMeta.openGraph?.images).toEqual([
+      {
+        url: "/api/bash/og/playoff-odds?season=bash-2026-2027&mode=full_strength&chart=wheel",
+        width: 1200,
+        height: 630,
+        alt: "BASH Championship Odds Wheel",
+      },
+    ])
+
+    const defaultMeta = await generatePlayoffOddsMetadata({
+      searchParams: Promise.resolve({}),
+    })
+    expect(defaultMeta.title).toBe("Playoff Odds")
+    expect(defaultMeta.openGraph?.images).toEqual([
+      {
+        url: "/api/bash/og/playoff-odds",
+        width: 1200,
+        height: 630,
+        alt: "Chance Will Make Playoffs",
+      },
+    ])
+
+    const standingsWheelMeta = await generateStandingsMetadata({
+      searchParams: Promise.resolve({ view: "odds", chart: "wheel" }),
+    })
+    expect(standingsWheelMeta.title).toBe("Championship Odds")
+    expect(standingsWheelMeta.openGraph?.images).toEqual([
+      {
+        url: "/api/bash/og/playoff-odds?chart=wheel",
+        width: 1200,
+        height: 630,
+        alt: "BASH Championship Odds Wheel",
+      },
+    ])
+  })
+
+  it("shares the Championship Wheel PNG via navigator.share, clipboard image copy, or download fallback", async () => {
+    await act(async () => {
+      root.render(
+        <PlayoffOddsView season="bash-2026-2027" initialChart="wheel" initialData={sampleSnapshot} />
+      )
+    })
+
+    const shareBtn = container.querySelector(
+      'button[aria-label="Share Championship Wheel"]'
+    ) as HTMLButtonElement
+    expect(shareBtn).toBeTruthy()
+    expect(shareBtn.textContent).toBe("Share")
+
+    const origShare = navigator.share
+    const origCanShare = navigator.canShare
+    const origClipboard = navigator.clipboard
+    const origClipboardItem = (globalThis as unknown as { ClipboardItem?: unknown }).ClipboardItem
+    const origCreateObjectURL = URL.createObjectURL
+    const origRevokeObjectURL = URL.revokeObjectURL
+    const origImage = globalThis.Image
+    const origGetContext = HTMLCanvasElement.prototype.getContext
+    const origToBlob = HTMLCanvasElement.prototype.toBlob
+    const origClick = HTMLAnchorElement.prototype.click
+
+    URL.createObjectURL = vi.fn(() => "blob:wheel-share-test")
+    URL.revokeObjectURL = vi.fn()
+    class MockImage {
+      decoding = ""
+      onload: (() => void) | null = null
+      onerror: (() => void) | null = null
+      set src(_val: string) {
+        queueMicrotask(() => this.onload?.())
+      }
+      decode() {
+        return Promise.resolve()
+      }
+    }
+    globalThis.Image = MockImage as unknown as typeof Image
+    HTMLCanvasElement.prototype.getContext = vi.fn(
+      () =>
+        ({
+          fillStyle: "",
+          fillRect: vi.fn(),
+          drawImage: vi.fn(),
+        }) as unknown as CanvasRenderingContext2D
+    ) as unknown as typeof HTMLCanvasElement.prototype.getContext
+    HTMLCanvasElement.prototype.toBlob = vi.fn((cb: BlobCallback, type?: string) =>
+      cb(new Blob([new Uint8Array([137, 80, 78, 71])], { type: type ?? "image/png" }))
+    )
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(() =>
+      Promise.resolve(
+        new Response(new Uint8Array([137, 80, 78, 71]), {
+          status: 200,
+          headers: { "Content-Type": "image/png" },
+        })
+      )
+    )
+    const anchorClickSpy = vi.fn()
+    HTMLAnchorElement.prototype.click = anchorClickSpy
+
+    // 1. Native Web Share API with PNG File
+    const shareSpy = vi.fn().mockResolvedValue(undefined)
+    const canShareSpy = vi.fn().mockReturnValue(true)
+    Object.defineProperty(navigator, "share", { value: shareSpy, configurable: true })
+    Object.defineProperty(navigator, "canShare", { value: canShareSpy, configurable: true })
+
+    try {
+      await act(async () => {
+        shareBtn.click()
+        await new Promise<void>((r) => {
+          setTimeout(r, 40)
+        })
+      })
+      expect(canShareSpy).toHaveBeenCalledTimes(1)
+      expect(shareSpy).toHaveBeenCalledTimes(1)
+      const sharedFiles = shareSpy.mock.calls[0]?.[0]?.files as File[]
+      expect(sharedFiles).toHaveLength(1)
+      expect(sharedFiles[0].name).toBe("bash-championship-wheel-bash-2026-2027.png")
+      expect(sharedFiles[0].type).toBe("image/png")
+
+      // 2. Clipboard PNG image copy fallback when navigator.share is unavailable
+      Object.defineProperty(navigator, "share", { value: undefined, configurable: true })
+      Object.defineProperty(navigator, "canShare", { value: undefined, configurable: true })
+      const writeSpy = vi.fn().mockResolvedValue(undefined)
+      Object.defineProperty(navigator, "clipboard", {
+        value: { write: writeSpy },
+        configurable: true,
+      })
+      class MockClipboardItem {
+        items: Record<string, Blob>
+        constructor(items: Record<string, Blob>) {
+          this.items = items
+        }
+      }
+      ;(globalThis as unknown as { ClipboardItem: unknown }).ClipboardItem = MockClipboardItem
+
+      await act(async () => {
+        shareBtn.click()
+        await new Promise<void>((r) => {
+          setTimeout(r, 40)
+        })
+      })
+      expect(writeSpy).toHaveBeenCalledTimes(1)
+      expect(shareBtn.textContent).toBe("Copied")
+
+      // 3. Universal download fallback when neither share nor clipboard.write is available
+      Object.defineProperty(navigator, "clipboard", { value: undefined, configurable: true })
+      await act(async () => {
+        shareBtn.click()
+        await new Promise<void>((r) => {
+          setTimeout(r, 40)
+        })
+      })
+      expect(anchorClickSpy).toHaveBeenCalledTimes(1)
+    } finally {
+      Object.defineProperty(navigator, "share", { value: origShare, configurable: true })
+      Object.defineProperty(navigator, "canShare", { value: origCanShare, configurable: true })
+      Object.defineProperty(navigator, "clipboard", { value: origClipboard, configurable: true })
+      ;(globalThis as unknown as { ClipboardItem?: unknown }).ClipboardItem = origClipboardItem
+      URL.createObjectURL = origCreateObjectURL
+      URL.revokeObjectURL = origRevokeObjectURL
+      globalThis.Image = origImage
+      HTMLCanvasElement.prototype.getContext = origGetContext
+      HTMLCanvasElement.prototype.toBlob = origToBlob
       HTMLAnchorElement.prototype.click = origClick
       fetchSpy.mockRestore()
     }

@@ -2,7 +2,18 @@ import { ImageResponse } from 'next/og'
 import { readFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { getTeamLogoUrl } from './team-logos'
-import { getTeamChartColor } from './chart-colors'
+import { getTeamLogoColor } from './team-logo-colors'
+import { getTeamChartColor, resolveTeamColor } from './chart-colors'
+import {
+  annularSectorPath,
+  computeLabelPlacement,
+  computeRingRadii,
+  computeWheelTeamOrder,
+  formatWheelSlicePct,
+  getRingSliceColors,
+  polarToCartesian,
+  resolveLogoAngles,
+} from './playoff-wheel-geometry'
 import type { BracketRoundColumn, BracketSeries, SeriesSide } from './playoff-bracket-utils'
 import type { PlayoffOddsSnapshot } from './playoff-odds-types'
 
@@ -695,6 +706,327 @@ export function generatePlayoffOddsOGImage(snapshot: PlayoffOddsSnapshot, season
                 </div>
               </div>
             ))}
+          </div>
+        </div>
+
+        <BashWatermark />
+      </div>
+    ),
+    { ...ogSize }
+  )
+}
+
+export function generatePlayoffWheelOGImage(snapshot: PlayoffOddsSnapshot, seasonLabel?: string) {
+  const rounds = snapshot.playoffRounds ?? []
+  const orderedTeams = computeWheelTeamOrder(snapshot.teams)
+  const cupName = snapshot.seasonType === 'summer' ? 'Summer Cup' : 'BASH Cup'
+  const championTeam = snapshot.championSlug
+    ? orderedTeams.find((t) => t.slug === snapshot.championSlug) ?? null
+    : null
+
+  const wheelSize = 588
+  const cx = wheelSize / 2
+  const cy = wheelSize / 2
+  const rInner = 46
+  const rOuter = 212
+  const ringGap = 2.5
+  const rLogo = 256
+  const logoRadius = 21
+
+  const ringRadii = computeRingRadii(rounds.length, rInner, rOuter, ringGap)
+
+  const ringLayouts = rounds.map((round, ringIndex) => {
+    const { innerR, outerR, midR } = ringRadii[ringIndex]
+    const pillWidth = Math.max(62, Math.round(round.label.length * 6.4 + 18))
+    const pillHalfWidth = pillWidth / 2
+
+    const total = orderedTeams.reduce(
+      (sum, team) => sum + Math.max(0, team.roundPcts?.[round.key] ?? 0),
+      0
+    )
+
+    let cursorDeg = 0
+    const slices: Array<{
+      slug: string
+      path: string
+      fill: string
+      stroke: string
+      strokeWidth: number
+      textColor: '#111827' | '#ffffff'
+      label: string | null
+      labelX: number
+      labelY: number
+      startDeg: number
+      endDeg: number
+    }> = []
+
+    if (total > 0) {
+      for (const team of orderedTeams) {
+        const pct = Math.max(0, team.roundPcts?.[round.key] ?? 0)
+        if (pct <= 0) continue
+        const sweep = (pct / total) * 360
+        const startDeg = cursorDeg
+        const endDeg = cursorDeg + sweep
+        cursorDeg = endDeg
+
+        const baseHex = resolveTeamColor(team.slug, snapshot.teamColors)
+        const colors = getRingSliceColors(baseHex, ringIndex, rounds.length)
+        const placement = computeLabelPlacement(startDeg, endDeg, midR, pillHalfWidth)
+        const label = placement ? formatWheelSlicePct(pct, placement.spanDeg) : null
+        const pt = placement
+          ? polarToCartesian(cx, cy, midR, placement.angleDeg)
+          : { x: cx, y: cy }
+
+        slices.push({
+          slug: team.slug,
+          path: annularSectorPath(cx, cy, innerR, outerR, startDeg, endDeg),
+          fill: colors.fill,
+          stroke: colors.stroke ?? '#ffffff',
+          strokeWidth: colors.stroke ? 1 : 1.75,
+          textColor: colors.textColor,
+          label,
+          labelX: pt.x,
+          labelY: pt.y,
+          startDeg,
+          endDeg,
+        })
+      }
+    }
+
+    return { round, midR, pillWidth, slices }
+  })
+
+  const outerSlices = ringLayouts[0]?.slices ?? []
+  const logoNodes = (() => {
+    const raw = outerSlices.map((s) => ({
+      slug: s.slug,
+      targetDeg: (s.startDeg + s.endDeg) / 2,
+    }))
+    const resolved = resolveLogoAngles(raw, 18)
+    return resolved.map((entry) => {
+      const anchor = polarToCartesian(cx, cy, rOuter + 2, entry.targetDeg)
+      const elbow = polarToCartesian(cx, cy, rOuter + 14, entry.targetDeg)
+      const center = polarToCartesian(cx, cy, rLogo, entry.placedDeg)
+      const baseHex = resolveTeamColor(entry.slug, snapshot.teamColors)
+      const badgeColor = getTeamLogoColor(entry.slug) ?? baseHex
+      const rawUrl = getTeamLogoUrl(entry.slug, snapshot.seasonId)
+      const logoBase64 = rawUrl ? readImageBase64(rawUrl) : getTeamLogoBase64(entry.slug)
+      const isYetis = rawUrl === '/team-logos/yetis_1024.png'
+      return {
+        slug: entry.slug,
+        anchor,
+        elbow,
+        center,
+        badgeColor,
+        logoBase64,
+        isYetis,
+      }
+    })
+  })()
+
+  const championRawUrl = championTeam ? getTeamLogoUrl(championTeam.slug, snapshot.seasonId) : null
+  const championLogo = championTeam
+    ? (championRawUrl ? readImageBase64(championRawUrl) : getTeamLogoBase64(championTeam.slug))
+    : null
+
+  return new ImageResponse(
+    (
+      <div
+        style={{
+          width: '100%',
+          height: '100%',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          backgroundColor: '#ffffff',
+          position: 'relative',
+        }}
+      >
+        {/* Top-left Title */}
+        <div
+          style={{
+            position: 'absolute',
+            top: 28,
+            left: 36,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 4,
+          }}
+        >
+          <div style={{ fontSize: 28, fontWeight: 700, color: '#0f172a', letterSpacing: '-0.02em' }}>
+            Championship Odds
+          </div>
+          {seasonLabel && (
+            <div style={{ fontSize: 18, fontWeight: 600, color: '#64748b' }}>
+              {seasonLabel}
+            </div>
+          )}
+        </div>
+
+        {/* Centered Championship Wheel */}
+        <div
+          style={{
+            position: 'relative',
+            width: wheelSize,
+            height: wheelSize,
+            display: 'flex',
+          }}
+        >
+          <svg width={wheelSize} height={wheelSize} viewBox={`0 0 ${wheelSize} ${wheelSize}`}>
+            {logoNodes.map((node) => (
+              <path
+                key={`tick-${node.slug}`}
+                d={`M ${node.anchor.x.toFixed(1)} ${node.anchor.y.toFixed(1)} L ${node.elbow.x.toFixed(1)} ${node.elbow.y.toFixed(1)} L ${node.center.x.toFixed(1)} ${node.center.y.toFixed(1)}`}
+                fill="none"
+                stroke="#cbd5e1"
+                strokeWidth={1.4}
+              />
+            ))}
+
+            {ringLayouts.flatMap((rl) =>
+              rl.slices.map((s) => (
+                <path
+                  key={`${rl.round.key}-${s.slug}`}
+                  d={s.path}
+                  fill={s.fill}
+                  stroke={s.stroke}
+                  strokeWidth={s.strokeWidth}
+                />
+              ))
+            )}
+
+            <circle
+              cx={cx}
+              cy={cy}
+              r={rInner - 2}
+              fill="#ffffff"
+              stroke="#e2e5ea"
+              strokeWidth={1.2}
+            />
+          </svg>
+
+          {/* Inline slice percentages */}
+          {ringLayouts.flatMap((rl) =>
+            rl.slices
+              .filter((s) => s.label !== null)
+              .map((s) => (
+                <div
+                  key={`lbl-${rl.round.key}-${s.slug}`}
+                  style={{
+                    position: 'absolute',
+                    left: Math.round(s.labelX - 28),
+                    top: Math.round(s.labelY - 8),
+                    width: 56,
+                    height: 16,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    fontSize: 12,
+                    fontWeight: 700,
+                    color: s.textColor,
+                  }}
+                >
+                  {s.label}
+                </div>
+              ))
+          )}
+
+          {/* 12 o'clock ring title pills */}
+          {ringLayouts.map((rl) => (
+            <div
+              key={`pill-${rl.round.key}`}
+              style={{
+                position: 'absolute',
+                left: Math.round(cx - rl.pillWidth / 2),
+                top: Math.round(cy - rl.midR - 9),
+                width: rl.pillWidth,
+                height: 18,
+                borderRadius: 9,
+                backgroundColor: 'rgba(15, 23, 42, 0.84)',
+                color: '#ffffff',
+                fontSize: 10.5,
+                fontWeight: 700,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            >
+              {rl.round.label}
+            </div>
+          ))}
+
+          {/* Orbiting team logo badges */}
+          {logoNodes.map((node) => (
+            <div
+              key={`logo-${node.slug}`}
+              style={{
+                position: 'absolute',
+                left: Math.round(node.center.x - logoRadius),
+                top: Math.round(node.center.y - logoRadius),
+                width: logoRadius * 2,
+                height: logoRadius * 2,
+                borderRadius: logoRadius,
+                backgroundColor: node.badgeColor,
+                border: '1.5px solid rgba(15, 23, 42, 0.16)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            >
+              {node.isYetis && (
+                <div
+                  style={{
+                    position: 'absolute',
+                    width: 20,
+                    height: 20,
+                    borderRadius: 10,
+                    backgroundColor: '#ffffff',
+                  }}
+                />
+              )}
+              {node.logoBase64 && (
+                <img
+                  src={node.logoBase64}
+                  width={30}
+                  height={30}
+                  alt=""
+                  style={{ objectFit: 'contain' }}
+                />
+              )}
+            </div>
+          ))}
+
+          {/* Center hole */}
+          <div
+            style={{
+              position: 'absolute',
+              left: cx - (rInner - 4),
+              top: cy - (rInner - 4),
+              width: (rInner - 4) * 2,
+              height: (rInner - 4) * 2,
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 3,
+            }}
+          >
+            <img
+              src={championLogo ?? bashLogoBase64()}
+              width={28}
+              height={28}
+              alt=""
+              style={{ objectFit: 'contain' }}
+            />
+            <div
+              style={{
+                fontSize: 10,
+                fontWeight: 700,
+                color: championLogo ? '#047857' : '#475569',
+              }}
+            >
+              {championLogo ? 'Champion' : cupName}
+            </div>
           </div>
         </div>
 
