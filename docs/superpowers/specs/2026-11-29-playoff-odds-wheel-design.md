@@ -290,7 +290,7 @@ Inside `<PlayoffOddsWheel />` (`rounded-lg border border-border/60 bg-card p-3 s
   - Hovering/focusing any slice, logo, or summary row calls `onHighlight(team.slug)` → highlights that team across **all rings simultaneously** via borderless dimming (other teams' slices dim to `opacity: 0.28`, with no heavy black hover stroke) and highlights the matching row in `PlayoffOddsTable` below.
   - Hovering or keyboard-focusing a slice displays a floating MoneyPuck-style slice callout (`w-max`, automatically flipping below near the top edge, dismissed on global `Escape` or `pointercancel` / touch end) showing the team name, round label, exact percentage, and 95% MC margin.
   - Clicking a slice/logo on mouse calls `onSelectTeam(team.slug)` to drill into `TeamOddsPanel`. On touch (`pointerType === "touch"`), tapping toggles highlight so mobile users can inspect the team's horizontal playoff path stepper without accidentally navigating away; a `"View team"` button opens `TeamOddsPanel`.
-  - A compact standalone **`SVG`** download button off to the side exports a self-contained SVG file with computed sRGB hex colors and inlined data-URI team logos.
+  - A compact **`PNG`** download button off to the side rasterizes a self-contained SVG (computed sRGB hex colors, inlined PNG team logos, bottom-right BASH crest, and bottom-left `Data as of: Week N` + creation date stamp) onto a `1440×1440` (2× Retina) `<canvas>` for social and messaging apps.
   - Uses `<svg role="group">` with `:focus-visible` outlines on interactive slices/logos and respects `prefers-reduced-motion` (disabling opacity/fill CSS transitions under reduced motion).
 
 ### 4.6 `PlayoffOddsTable` Summary Column (`components/playoff-odds-table.tsx`)

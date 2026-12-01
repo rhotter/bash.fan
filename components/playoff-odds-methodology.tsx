@@ -84,7 +84,8 @@ export function PlayoffOddsMethodology({ snapshot }: { snapshot: PlayoffOddsSnap
               <li>
                 <span className="font-medium text-foreground">BASH Full-Strength Adj:</span> Uses the same PythagenPuck +
                 Empirical Bayes pipeline as BASH Weighted, but symmetrically de-attends each played game&apos;s goals for
-                and against back to even headcounts before computing team strength.
+                and against back to even headcounts before computing team strength — best for playoff and Cup
+                projections as rosters turn out in full and attendance evens out.
               </li>
               <li>
                 <span className="font-medium text-foreground">50/50:</span> Treats every remaining game as an unbiased

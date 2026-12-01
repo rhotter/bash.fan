@@ -5,33 +5,40 @@ import { redirect } from "next/navigation"
 import { StandingsContent } from "@/components/standings-content"
 import { fetchBashData } from "@/lib/fetch-bash-data"
 import { fetchPlayoffOddsPageData } from "@/lib/cached-page-data"
-import { isValidPlayoffOddsMode } from "@/lib/playoff-odds-types"
+import { isValidPlayoffOddsMode, parsePlayoffOddsChartView } from "@/lib/playoff-odds-types"
 
-type StandingsSearchParams = Promise<{ season?: string; view?: string; mode?: string }>
+type StandingsSearchParams = Promise<{ season?: string; view?: string; mode?: string; chart?: string }>
 
 export async function generateMetadata({ searchParams }: { searchParams: StandingsSearchParams }): Promise<Metadata> {
-  const { season: rawSeason, view, mode } = await searchParams
+  const { season: rawSeason, view, mode, chart } = await searchParams
   const season = rawSeason && rawSeason !== "all" ? rawSeason : undefined
 
   if (view === "odds") {
+    const isWheel = parsePlayoffOddsChartView(chart) === "wheel"
     const ogParams = new URLSearchParams()
     if (season) ogParams.set("season", season)
     if (isValidPlayoffOddsMode(mode)) ogParams.set("mode", mode)
+    if (isWheel) ogParams.set("chart", "wheel")
     const qs = ogParams.toString()
     const ogImageUrl = qs ? `/api/bash/og/playoff-odds?${qs}` : "/api/bash/og/playoff-odds"
+    const title = isWheel ? "Championship Odds" : "Playoff Odds"
+    const description = isWheel
+      ? "Monte Carlo championship odds wheel and round-by-round projections for BASH."
+      : "Monte Carlo playoff qualification odds and seed projections for BASH."
+    const alt = isWheel ? "BASH Championship Odds Wheel" : "Chance Will Make Playoffs"
 
     return {
-      title: "Playoff Odds",
-      description: "Monte Carlo playoff qualification odds and seed projections for BASH.",
+      title,
+      description,
       openGraph: {
-        title: "Playoff Odds | BASH",
-        description: "Monte Carlo playoff qualification odds and seed projections for BASH.",
-        images: [{ url: ogImageUrl, width: 1200, height: 630, alt: "Chance Will Make Playoffs" }],
+        title: `${title} | BASH`,
+        description,
+        images: [{ url: ogImageUrl, width: 1200, height: 630, alt }],
       },
       twitter: {
         card: "summary_large_image",
-        title: "Playoff Odds | BASH",
-        description: "Monte Carlo playoff qualification odds and seed projections for BASH.",
+        title: `${title} | BASH`,
+        description,
         images: [ogImageUrl],
       },
     }

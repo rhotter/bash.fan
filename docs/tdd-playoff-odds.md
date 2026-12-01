@@ -571,7 +571,7 @@ components/
 ├── playoff-odds-view.tsx          # Top-level client orchestrator (SWR, team selector, mode toggle, Season Trends / Championship Wheel tablist, completed-season replay, What-If locks)
 ├── playoff-odds-filter-bar.tsx    # Top-level Teams & Stats Model selectors (desktop pills + single-row mobile dropdowns)
 ├── playoff-odds-league-charts.tsx # Default tab: Franchise-colored Points vs. .500 pace (1.5/GP, every-matchday gridlines) & Playoff Odds charts (Playoff Odds stacked above Points pace on mobile, single-row logo legend)
-├── playoff-odds-wheel.tsx         # 2nd tab (?chart=wheel): Pure-SVG MoneyPuck-inspired concentric Championship Wheel (powered by lib/playoff-wheel-geometry.ts) with floating slice callouts, standalone SVG export, desktop round panel, and < lg logo-only selector + horizontal path stepper
+├── playoff-odds-wheel.tsx         # 2nd tab (?chart=wheel): Pure-SVG MoneyPuck-inspired concentric Championship Wheel (powered by lib/playoff-wheel-geometry.ts) with floating slice callouts, 1440x1440 PNG export (BASH crest + Week/date stamp), desktop round panel, and < lg logo-only selector + horizontal path stepper
 ├── playoff-odds-table.tsx         # Signature Table #1: Playoff %, Cut lines, Seed 1..N heatmap with ± MC tooltip, Summary (Cup %, Avg Seed, Att, Strength, Full Str, RPI)
 ├── big-games-section.tsx          # Signature Section #2: Upcoming Big Games, 4-outcome table, rooting highlights, What-If outcome & collapsible What-If Attendance buttons (hidden on completed seasons)
 ├── team-odds-panel.tsx            # Dedicated Team View: 4 tooltipped scorecards, 3 trajectory tabs, What-If finish table (hidden when 0 games left)

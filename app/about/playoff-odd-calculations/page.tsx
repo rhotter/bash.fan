@@ -547,6 +547,7 @@ export default function PlayoffOddCalculationsPage() {
                     </th>
                     <th scope="col" className="px-3.5 py-2.5 font-semibold text-foreground">
                       vs. 50/50 (LOSO Brier)
+                      <div className="text-[10px] font-normal text-muted-foreground">lower is better</div>
                     </th>
                   </tr>
                 </thead>
@@ -565,12 +566,12 @@ export default function PlayoffOddCalculationsPage() {
                       Beta draws (<code className="rounded bg-muted px-1 py-0.5 text-[11px] text-foreground">k = {BASH_CALIBRATION.fall.strengthConcentration}</code> Fall / <code className="rounded bg-muted px-1 py-0.5 text-[11px] text-foreground">{BASH_CALIBRATION.summer.strengthConcentration}</code> Summer)
                     </td>
                     <td className="px-3.5 py-3 align-top text-muted-foreground">
-                      Most accurate forecast of what will happen
+                      Regular-season forecast (best when weekly turnout habits persist)
                     </td>
                     <td className="px-3.5 py-3 align-top font-medium text-foreground tabular-nums">
                       −4.7% Fall · −5.6% Summer
                       <div className="mt-0.5 text-[11px] font-normal text-muted-foreground">
-                        Best pre-game baseline
+                        Best regular-season baseline
                       </div>
                     </td>
                   </tr>
@@ -585,12 +586,12 @@ export default function PlayoffOddCalculationsPage() {
                       Same Beta draws (<code className="rounded bg-muted px-1 py-0.5 text-[11px] text-foreground">k = {BASH_CALIBRATION.fall.strengthConcentration}</code> / <code className="rounded bg-muted px-1 py-0.5 text-[11px] text-foreground">{BASH_CALIBRATION.summer.strengthConcentration}</code>)
                     </td>
                     <td className="px-3.5 py-3 align-top text-muted-foreground">
-                      Separating roster talent from short or deep benches
+                      Playoff / Cup projections &amp; true roster strength (when attendance rises and evens out)
                     </td>
                     <td className="px-3.5 py-3 align-top text-muted-foreground">
-                      Even-bench counterfactual
+                      −6.7% Fall playoffs (vs. −5.5% Weighted)
                       <div className="mt-0.5 text-[11px] text-muted-foreground/90 tabular-nums">
-                        −8.0% Fall / −7.8% Summer when game-day turnout is known
+                        −8.0% Fall / −7.8% Summer reg. season when game-day turnout is known
                       </div>
                     </td>
                   </tr>
@@ -630,15 +631,17 @@ export default function PlayoffOddCalculationsPage() {
             <div className="rounded-xl border border-border bg-muted/30 p-4 text-sm leading-relaxed text-muted-foreground">
               <p className="max-w-[68ch] text-pretty">
                 <strong className="font-semibold text-foreground">
-                  BASH Weighted vs. BASH Full-Strength Adj:
+                  BASH Weighted vs. BASH Full-Strength Adj (Regular Season vs. Playoffs):
                 </strong>{" "}
-                Because a team&apos;s attendance habit tends to persist from week to week,{" "}
-                <strong className="font-semibold text-foreground">BASH Weighted</strong> stays the default forecast of
-                what is most likely to happen.{" "}
+                Because a team&apos;s attendance habit tends to persist from Saturday to Saturday,{" "}
+                <strong className="font-semibold text-foreground">BASH Weighted</strong> stays the default forecast for
+                the <strong className="font-medium text-foreground">regular season</strong> (playoff qualification and
+                seeding). In the <strong className="font-medium text-foreground">playoffs</strong>, however, rosters
+                turn out in full and attendance levels out (11.09 → 13.41 dressed/team in Fall; 8.77 → 10.40 in Summer).{" "}
                 <strong className="font-semibold text-foreground">BASH Full-Strength Adj</strong> strips bench-size
-                advantage and disadvantage out of past scores to answer{" "}
-                <em>&ldquo;how strong is each roster at even attendance?&rdquo;</em> — shifting odds upward for
-                chronically short-benched teams and downward for unusually deep-benched teams.
+                advantage and disadvantage out of regular-season scores to estimate each roster at even attendance —
+                improving Fall playoff calibration (0.23328 vs. 0.23618 Brier) and making it the stronger lens for{" "}
+                <strong className="font-medium text-foreground">Championship Wheel / Cup</strong> projections.
               </p>
             </div>
           </section>
@@ -1509,7 +1512,7 @@ export default function PlayoffOddCalculationsPage() {
                   id="table-playoff-models-caption"
                   className="border-b border-border bg-muted/40 px-4 py-2.5 text-left text-xs font-semibold text-foreground"
                 >
-                  Table 5 — Out-of-sample playoff game accuracy &amp; calibration across 285 historical BASH playoff games
+                  Table 5 — Out-of-sample playoff game accuracy &amp; calibration across 285 historical BASH playoff games (higher Acc; lower Brier &amp; Log-Loss is better)
                 </caption>
                 <thead>
                   <tr className="border-b border-border bg-muted/20 text-muted-foreground">
