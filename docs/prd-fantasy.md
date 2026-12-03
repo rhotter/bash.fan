@@ -37,7 +37,7 @@ Bragging rights only: no fees or prizes.
 - A Player can appear only once in a Lineup.
 - Only Players rostered in the season can be selected.
 - A Player on a Bye can't be selected, including as a Backup, and the server rejects them. A traded Player is on a Bye only if none of their teams play that Week. If a Week has no games, nobody is on a Bye.
-- Any rostered Player can fill a goalie slot, under the goalie cap. The default goalies offered are Players who have played goal this season, or the whole pool until someone has. Skater slots exclude Players with the roster's goalie flag.
+- Any rostered Player can fill a goalie slot, under the goalie cap. The default goalies offered are Players who have played goal this season, or the whole pool until someone has. Any rostered Player can fill a skater slot, including one with the roster's goalie flag.
 - **Usage Cap**: per Player, per Manager, per season, with separate caps and separate counts for skater and goalie slots. A Player can be used up to the skater cap in skater slots and up to the goalie cap in goalie slots. Values are still being tested; see Cap experiments.
   - A Player at the cap can't be selected, including as a Backup.
   - The cap is checked on save and never voids a saved Lineup, even if a later correction changes a count.
@@ -60,7 +60,7 @@ Scoring weights:
 | SHG | 3 | Shutout | 10 |
 | PIM (per minute) | 2 | | |
 
-A Player in a goalie slot scores goalie stats only. If they only skated that Week, they count as absent: 0 points, no use, and the goalie Backup can cover them. In a skater slot, points come from everything the Player did.
+Each slot counts its own position's stats only: a goalie slot scores goalie stats, a skater slot skater stats. A Player who only played the other position that Week counts as absent: 0 points, no use, and that slot's Backup can cover them. The points per game and game lines shown for a slot follow the same rule.
 
 Standings rank by total points, Weekly and season. Ties share a rank. There's no carry-over: a missed Week scores 0. Managers can join in any Week.
 

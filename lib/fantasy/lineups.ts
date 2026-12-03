@@ -321,7 +321,8 @@ function buildWeekForm(manager: ManagerIdentity, { season, state, predictions }:
   const skaterUses = remainingUses(ids, "skater", uses.skater, season.config)
   const goalieUses = remainingUses(ids, "goalie", uses.goalie, season.config)
 
-  const average = pointsPerGame(state.stats, state.games, season.config)
+  const skaterAverage = pointsPerGame("skater", state.stats, state.games, season.config)
+  const goalieAverage = pointsPerGame("goalie", state.stats, state.games, season.config)
 
   return {
     teamName: manager.teamName,
@@ -341,7 +342,8 @@ function buildWeekForm(manager: ManagerIdentity, { season, state, predictions }:
       onBye: onBye.has(player.id),
       skaterUsesLeft: skaterUses.get(player.id) ?? null,
       goalieUsesLeft: goalieUses.get(player.id) ?? null,
-      pointsPerGame: average.get(player.id) ?? 0,
+      skaterPointsPerGame: skaterAverage.get(player.id) ?? 0,
+      goaliePointsPerGame: goalieAverage.get(player.id) ?? 0,
     })),
     defaultGoalieIds: defaultGoalies,
     goalieSlotOptional: noGoalieAvailable(defaultGoalies, goalieUses, onBye),

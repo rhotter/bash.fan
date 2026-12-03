@@ -123,8 +123,8 @@ export interface SelectionGameLine {
 }
 
 /**
- * A Player's scored games in a Week, in the order the games are given. A skater slot scores everything
- * the Player did, so a game with both kinds of row lists both; a goalie slot scores goalie stats only.
+ * A Player's scored games in a Week, in the order the games are given. A skater slot lists skater stats
+ * only and a goalie slot goalie stats only.
  * Games played as a Sub or not yet scored have no line, matching how points are counted.
  */
 export function selectionGameLines(
@@ -140,12 +140,12 @@ export function selectionGameLines(
     const counts = (line: { playerId: number; gameId: string; isSub: boolean }) =>
       line.playerId === playerId && line.gameId === gameId && !line.isSub
     const skating = kind === "skater" ? stats.skater.find(counts) : undefined
-    const goal = stats.goalie.find(counts)
+    const goal = kind === "goalie" ? stats.goalie.find(counts) : undefined
     if (!skating && !goal) return []
     return [
       {
         gameId,
-        points: sumPoints(skating ? skaterLinePoints(skating, config) : 0, goal ? goalieLinePoints(goal, config) : 0),
+        points: skating ? skaterLinePoints(skating, config) : goalieLinePoints(goal!, config),
         stats: [
           ...(skating
             ? [
@@ -184,16 +184,18 @@ export function goaliePointsByPlayer(stats: WeekStats, games: WeekGame[], config
   return points
 }
 
-/** Each Player's points for a Week across both stat types. Entries follow the same rule as goalie points. */
-export function pointsByPlayer(stats: WeekStats, games: WeekGame[], config: FantasyConfig) {
+/** The same for a skater: skater rows only, so a Player who only played goal has no entry. */
+export function skaterPointsByPlayer(stats: WeekStats, games: WeekGame[], config: FantasyConfig) {
   const scored = scoredGameIds(games)
-  const points = goaliePointsByPlayer(stats, games, config)
+  const points = new Map<number, number>()
   for (const line of stats.skater) {
     if (line.isSub || !scored.has(line.gameId)) continue
     points.set(line.playerId, sumPoints(points.get(line.playerId) ?? 0, skaterLinePoints(line, config)))
   }
   return points
 }
+
+const pointsFor = { skater: skaterPointsByPlayer, goalie: goaliePointsByPlayer }
 
 function scoreKind(
   kind: SelectionKind,
@@ -231,12 +233,12 @@ export function scoreWeek(
   games: WeekGame[],
   config: FantasyConfig
 ): ScoredWeek {
-  const points = pointsByPlayer(stats, games, config)
-  const goaliePoints = goaliePointsByPlayer(stats, games, config)
+  const skaterPoints = pointsFor.skater(stats, games, config)
+  const goaliePoints = pointsFor.goalie(stats, games, config)
   const provisional = games.some((g) => gameState(g) === "pending")
   const selections = [
-    ...scoreKind("skater", lineup.skaters, lineup.skaterBackups, points, provisional),
-    // The goalie slot counts goalie stats only, so a Player who only skated is absent from it.
+    ...scoreKind("skater", lineup.skaters, lineup.skaterBackups, skaterPoints, provisional),
+    // Each slot counts its own stats only, so a Player who only played the other position is absent from it.
     ...scoreKind("goalie", lineup.goalies, lineup.goalieBackups, goaliePoints, provisional),
   ]
   return {
@@ -315,7 +317,6 @@ export type LineupError =
   | "too-many-backups"
   | "duplicate-player"
   | "not-rostered"
-  | "wrong-kind"
   | "at-usage-cap"
   | "on-bye"
 
@@ -366,9 +367,7 @@ export function validateLineup(lineup: Lineup, context: LineupContext): LineupEr
   if (new Set(all).size !== all.length) errors.add("duplicate-player")
 
   for (const id of skaterSlots) {
-    const entry = rosterById.get(id)
-    if (!keptSkaters.has(id) && !entry) errors.add("not-rostered")
-    else if (!keptSkaters.has(id) && entry?.isGoalie) errors.add("wrong-kind")
+    if (!keptSkaters.has(id) && !rosterById.has(id)) errors.add("not-rostered")
     else if (skaterUsesLeft.get(id) === 0) errors.add("at-usage-cap")
   }
   for (const id of goalieSlots) {
@@ -395,11 +394,11 @@ export function rankByPoints<T extends { points: number }>(entries: T[]) {
   return rankBy(entries, (a, b) => b.points - a.points)
 }
 
-/** Each Player's average points over the scored games they appeared in. */
-export function pointsPerGame(stats: WeekStats, games: WeekGame[], config: FantasyConfig) {
+/** Each Player's average points in one kind of slot, over the scored games they played that position. */
+export function pointsPerGame(kind: SelectionKind, stats: WeekStats, games: WeekGame[], config: FantasyConfig) {
   const totals = new Map<number, { points: number; games: number }>()
   for (const game of games) {
-    for (const [playerId, points] of pointsByPlayer(stats, [game], config)) {
+    for (const [playerId, points] of pointsFor[kind](stats, [game], config)) {
       const total = totals.get(playerId) ?? { points: 0, games: 0 }
       totals.set(playerId, { points: total.points + points, games: total.games + 1 })
     }

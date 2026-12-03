@@ -283,8 +283,22 @@ describe("the Lineup form's Week overview and Selection options data", () => {
 
     expect(form?.overview.weekId).toBe(OPEN_WEEK)
     expect(form?.overview.games).toMatchObject([{ home: { slug: league.seals.slug }, away: { slug: league.yetis.slug }, startLabel: "Sat 9:00a" }])
-    expect(form?.players.find((p) => p.id === league.id(1))?.pointsPerGame).toBe(10)
-    expect(form?.players.find((p) => p.id === league.id(2))?.pointsPerGame).toBe(0)
+    expect(form?.players.find((p) => p.id === league.id(1))?.skaterPointsPerGame).toBe(10)
+    expect(form?.players.find((p) => p.id === league.id(2))?.skaterPointsPerGame).toBe(0)
+  })
+
+  it("leaves goalie stats out of a Player's skater average", async () => {
+    const { game } = await league.game({ date: "2026-10-31" })
+    const { game: inGoal } = await league.game({ date: "2026-10-31" })
+    await setupPlayerGame({ player: league.players[1].player, game, goals: 1 })
+    await setupGoalieGame({ game: inGoal, player: league.players[1].player })
+    const { token } = await registerManager()
+
+    const form = await loadLineupForm((await findManagerByToken(token))!)
+
+    const player = form?.players.find((p) => p.id === league.id(1))
+    expect(player?.skaterPointsPerGame).toBe(10)
+    expect(player?.goaliePointsPerGame).not.toBe(10)
   })
 })
 
@@ -325,7 +339,6 @@ describe("saving a Lineup", () => {
     ["empty goalie slot", () => league.lineup({ goalies: [] }), "goalie-slot"],
     ["repeated Player", () => league.lineup({ skaterBackups: league.ids(1) }), "duplicate-player"],
     ["unrostered Player", () => league.lineup({ skaters: league.ids(1, 2, 9) }), "not-rostered"],
-    ["flagged goalie as skater", () => league.lineup({ skaters: league.ids(1, 2, 7) }), "wrong-kind"],
   ])("rejects a %s", async (_label, lineup, error) => {
     const { token } = await registerManager()
 

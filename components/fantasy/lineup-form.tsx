@@ -111,7 +111,6 @@ const ERRORS: Record<LineupError, string> = {
   "too-many-backups": "That's too many Backups.",
   "duplicate-player": "A Player can appear only once in a Lineup.",
   "not-rostered": "One of these Players isn't on a roster this season.",
-  "wrong-kind": "A flagged goalie can't fill a skater slot.",
   "at-usage-cap": "One of these Players has no uses left.",
   "on-bye": "One of these Players has a Bye this Week.",
 }
@@ -234,6 +233,7 @@ export function LineupFormPanel({
                         player={player}
                         missing={!player && value !== ""}
                         usesLeft={(isGoalieSlot(group) ? player?.goalieUsesLeft : player?.skaterUsesLeft) ?? null}
+                        pointsPerGame={(isGoalieSlot(group) ? player?.goaliePointsPerGame : player?.skaterPointsPerGame) ?? 0}
                         overview={form.overview}
                         onClick={() => setEditing({ group, index })}
                       />
