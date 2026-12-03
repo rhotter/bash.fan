@@ -291,14 +291,14 @@ describe("the Lineup form's Week overview and Selection options data", () => {
     const { game } = await league.game({ date: "2026-10-31" })
     const { game: inGoal } = await league.game({ date: "2026-10-31" })
     await setupPlayerGame({ player: league.players[1].player, game, goals: 1 })
-    await setupGoalieGame({ game: inGoal, player: league.players[1].player })
+    await setupGoalieGame({ game: inGoal, player: league.players[1].player, saves: 12, goalsAgainst: 1 })
     const { token } = await registerManager()
 
     const form = await loadLineupForm((await findManagerByToken(token))!)
 
     const player = form?.players.find((p) => p.id === league.id(1))
     expect(player?.skaterPointsPerGame).toBe(10)
-    expect(player?.goaliePointsPerGame).not.toBe(10)
+    expect(player?.goaliePointsPerGame).toBe(9)
   })
 })
 

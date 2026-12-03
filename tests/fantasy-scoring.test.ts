@@ -489,6 +489,23 @@ describe("a slot holding a Player with both kinds of stats", () => {
     expect(pointsPerGame("goalie", both, [final("g1")], config).get(1)).toBe(-11)
   })
 
+  it("leaves a game played only in the other position out of a slot's lines", () => {
+    const games = [final("g1"), final("g2")]
+    const stats = { skater: [skater(1, "g1", { goals: 1 })], goalie: [goalie(1, "g2", { saves: 5 })] }
+
+    expect(selectionGameLines(1, "skater", stats, games, config).map((line) => line.gameId)).toEqual(["g1"])
+    expect(selectionGameLines(1, "goalie", stats, games, config).map((line) => line.gameId)).toEqual(["g2"])
+  })
+
+  it("brings in the skater Backup for a starter who only played in goal", () => {
+    const week = score(lineup({ skaterBackups: [4] }), {
+      skater: [skater(2), skater(3), skater(4, "g1", { goals: 1 })],
+      goalie: [inGoal],
+    })
+
+    expect(week.selections.find((s) => s.playerId === 4)).toMatchObject({ outcome: "played", points: 10 })
+  })
+
   it("counts a Player with only a goalie row as absent from a skater slot, using no use", () => {
     const week = score(lineup(), { skater: [], goalie: [inGoal] })
 

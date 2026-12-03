@@ -47,9 +47,9 @@ export interface Lineup {
 export type SelectionKind = "skater" | "goalie"
 
 /**
- * - `played`: a starter with a stats row, or a Backup covering an absent starter. Costs a use.
- * - `absent`: a starter who didn't play, in a Week with nothing left to score.
- * - `pending`: no stats row yet, but a game in the Week is still not scored.
+ * - `played`: a starter with a stats row of the slot's kind, or a Backup covering an absent starter. Costs a use.
+ * - `absent`: a starter who didn't play that position, in a Week with nothing left to score.
+ * - `pending`: no such row yet, but a game in the Week is still not scored.
  * - `unused`: a Backup who isn't needed.
  */
 export type SelectionOutcome = "played" | "absent" | "pending" | "unused"

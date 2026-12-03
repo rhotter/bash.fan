@@ -580,10 +580,10 @@ function formFixture(): LineupForm {
     closed: false,
     slots: { skaters: 2, goalies: 1, skaterBackups: 1, goalieBackups: 0 },
     players: [
-      { id: 1, name: "Ada Lovelace", team: "Seals", teams: ["seals"], isGoalie: false, onBye: false, skaterUsesLeft: 2, goalieUsesLeft: null, goaliePointsPerGame: 4.5, skaterPointsPerGame: 4.5 },
+      { id: 1, name: "Ada Lovelace", team: "Seals", teams: ["seals"], isGoalie: false, onBye: false, skaterUsesLeft: 2, goalieUsesLeft: null, goaliePointsPerGame: 1.5, skaterPointsPerGame: 4.5 },
       { id: 2, name: "Bo Jackson", team: "Yetis", teams: ["yetis"], isGoalie: false, onBye: false, skaterUsesLeft: 0, goalieUsesLeft: null, goaliePointsPerGame: 6, skaterPointsPerGame: 6 },
       { id: 3, name: "Cy Clark", team: "Yetis", teams: ["yetis"], isGoalie: false, onBye: false, skaterUsesLeft: 1, goalieUsesLeft: null, goaliePointsPerGame: 3, skaterPointsPerGame: 3 },
-      { id: 7, name: "Gus Goalie", team: "Seals", teams: ["seals"], isGoalie: true, onBye: false, skaterUsesLeft: null, goalieUsesLeft: 3, goaliePointsPerGame: 8, skaterPointsPerGame: 8 },
+      { id: 7, name: "Gus Goalie", team: "Seals", teams: ["seals"], isGoalie: true, onBye: false, skaterUsesLeft: null, goalieUsesLeft: 3, goaliePointsPerGame: 8, skaterPointsPerGame: 2.5 },
     ],
     defaultGoalieIds: [7],
     goalieSlotOptional: false,
@@ -631,6 +631,7 @@ describe("LineupFormPanel", () => {
     expect(card).toContain("4.5 pts/g")
     expect(card).toContain("2 uses left")
     expect(button("Goalie").textContent).toContain("3 uses left")
+    expect(button("Goalie").textContent).toContain("8.0 pts/g")
   })
 
   it("says which empty slots are required, and that a saved Player has a Bye", async () => {
