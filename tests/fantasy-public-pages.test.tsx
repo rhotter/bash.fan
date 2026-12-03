@@ -1,3 +1,4 @@
+import { eq } from "drizzle-orm"
 import { isValidElement } from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -28,7 +29,7 @@ import { ManagerPanel } from "@/components/fantasy/manager-panel"
 import { FantasyStandingsView } from "@/components/fantasy/standings"
 import { db, schema } from "@/lib/db"
 import { DEFAULT_FANTASY_CONFIG } from "@/lib/fantasy/config"
-import { saveLineup } from "@/lib/fantasy/lineups"
+import { loadLineupForm, saveLineup } from "@/lib/fantasy/lineups"
 import { createManager } from "@/lib/fantasy/managers"
 import { savePredictions } from "@/lib/fantasy/predictions"
 import { getFantasySeason, saveFantasyConfig } from "@/lib/fantasy/season"
@@ -167,5 +168,77 @@ describe("cached public pages", () => {
       // Strict, so a Date, Map, Set or undefined that wouldn't come back the same fails.
       expect(JSON.parse(JSON.stringify(data))).toStrictEqual(data)
     }
+  })
+
+  it("populates real game win odds and GF/gm & GA/gm on public and manager overviews from completed games", async () => {
+    // Mark FIRST week's game final (6-1 home win) so SECOND week's upcoming game gets biased odds and averages.
+    await db
+      .update(schema.games)
+      .set({ status: "final", homeScore: 6, awayScore: 1 })
+      .where(eq(schema.games.id, league.gameIds[FIRST]))
+    vi.setSystemTime(NOW)
+
+    const [standings, form] = await Promise.all([
+      fetchFantasyStandings(),
+      loadLineupForm(league.manager, NOW, SECOND),
+    ])
+
+    expect(standings).not.toBeNull()
+    expect(form).not.toBeNull()
+    expect(JSON.parse(JSON.stringify(standings))).toStrictEqual(standings)
+
+    const publicUpcoming = standings!.overviews[SECOND].games[0]
+    expect(publicUpcoming.odds).toBeDefined()
+    expect(publicUpcoming.odds!.home).toBeGreaterThan(50)
+    expect(publicUpcoming.odds!.home + publicUpcoming.odds!.away).toBe(100)
+
+    const managerOverview = form!.overview
+    expect(managerOverview.games[0].odds).toEqual(publicUpcoming.odds)
+    expect(managerOverview.teamGoalAverages?.[publicUpcoming.home.slug]).toEqual({ gp: 1, gfPerGame: 6, gaPerGame: 1 })
+    expect(managerOverview.teamGoalAverages?.[publicUpcoming.away.slug]).toEqual({ gp: 1, gfPerGame: 1, gaPerGame: 6 })
+  })
+
+  it("falls back to completed playoff games for odds and averages when a playoff contest has no regular-season games", async () => {
+    // Convert all games in this season to playoff games (so readSeasonGames(seasonId, ["regular"]) returns []),
+    // and finalize FIRST week's playoff game (7-1 home win).
+    await db
+      .update(schema.games)
+      .set({ isPlayoff: true, gameType: "playoff" })
+      .where(eq(schema.games.seasonId, league.season.id))
+    await db
+      .update(schema.games)
+      .set({ status: "final", homeScore: 7, awayScore: 1 })
+      .where(eq(schema.games.id, league.gameIds[FIRST]))
+
+    await saveFantasyConfig(
+      league.season.id,
+      "playoffs",
+      { ...DEFAULT_FANTASY_CONFIG, gameTypes: ["playoff"] },
+      LAUNCH
+    )
+    const playoffCreated = (await createManager(league.season.id, "playoffs", {
+      teamName: "Cup Chasers",
+      firstName: "Grace",
+      lastName: "Hopper",
+    }))!
+    const [playoffManager] = await db
+      .select()
+      .from(schema.fantasyManagers)
+      .where(eq(schema.fantasyManagers.contest, "playoffs"))
+    expect(playoffCreated.teamName).toBe("Cup Chasers")
+
+    vi.setSystemTime(NOW)
+    const [standings, form] = await Promise.all([
+      fetchFantasyStandings("playoffs"),
+      loadLineupForm(playoffManager, NOW, SECOND),
+    ])
+
+    const publicUpcoming = standings!.overviews[SECOND].games[0]
+    expect(publicUpcoming.odds).toBeDefined()
+    expect(publicUpcoming.odds!.home).toBeGreaterThan(50)
+    expect(publicUpcoming.odds!.home + publicUpcoming.odds!.away).toBe(100)
+    expect(form!.overview.games[0].odds).toEqual(publicUpcoming.odds)
+    expect(form!.overview.teamGoalAverages?.[publicUpcoming.home.slug]).toEqual({ gp: 1, gfPerGame: 7, gaPerGame: 1 })
+    expect(form!.overview.teamGoalAverages?.[publicUpcoming.away.slug]).toEqual({ gp: 1, gfPerGame: 1, gaPerGame: 7 })
   })
 })

@@ -1,7 +1,16 @@
 import { and, eq, inArray } from "drizzle-orm"
 import { db, schema } from "@/lib/db"
-import { loadPublicManager, readSeasonGames, readSelectedStats, selectedPlayerIds, usesHeldForCap } from "@/lib/fantasy/lineups"
+import {
+  loadPublicManager,
+  readSeasonGames,
+  readSeasonType,
+  readSelectedStats,
+  selectedPlayerIds,
+  usesHeldForCap,
+  type SeasonGame,
+} from "@/lib/fantasy/lineups"
 import { findManagerById, listPublicManagers } from "@/lib/fantasy/managers"
+import { computeMatchupStats } from "@/lib/fantasy/matchup-stats"
 import { buildPickemStandings } from "@/lib/fantasy/pickem"
 import { listCurrentFantasyContests, otherOpenContests, pickContest, type FantasySeason } from "@/lib/fantasy/season"
 import { buildStandings } from "@/lib/fantasy/standings"
@@ -51,12 +60,16 @@ function readSeasonRosters(seasonId: string) {
 
 async function readStandingsInput(season: FantasySeason, now: Date) {
   const { seasonId, contest, config, launchedAt } = season
-  const [managers, lineups, games, rosters, predictions] = await Promise.all([
+  const [managers, lineups, games, rosters, predictions, seasonType, regularGames] = await Promise.all([
     listPublicManagers(seasonId, contest),
     readSeasonLineups(seasonId, contest),
     readSeasonGames(seasonId, config.gameTypes),
     readSeasonRosters(seasonId),
     readSeasonPredictions(seasonId, contest),
+    readSeasonType(seasonId),
+    config.gameTypes.includes("regular")
+      ? Promise.resolve<SeasonGame[] | null>(null)
+      : readSeasonGames(seasonId, ["regular"]),
   ])
   // Which Players matter depends on the Lineups, so these reads follow the ones above.
   const [stats, names] = await Promise.all([
@@ -70,7 +83,21 @@ async function readStandingsInput(season: FantasySeason, now: Date) {
   const seasonTeams = [...new Map(rosters.map(({ slug, name }) => [slug, { slug, name }])).values()]
   const playerTeams = new Map<number, string[]>()
   for (const { playerId, slug } of rosters) playerTeams.set(playerId, [...(playerTeams.get(playerId) ?? []), slug])
-  return { managers, lineups, predictions, games, teams: seasonTeams, playerTeams, stats, playerNames, config, launchedAt, now }
+  return {
+    managers,
+    lineups,
+    predictions,
+    games,
+    statsGames: regularGames ? [...regularGames, ...games] : games,
+    seasonType,
+    teams: seasonTeams,
+    playerTeams,
+    stats,
+    playerNames,
+    config,
+    launchedAt,
+    now,
+  }
 }
 
 /** The public /fantasy snapshot, or null while the game is off. Team Names only. */
@@ -92,10 +119,11 @@ export async function fetchFantasyStandings(contest?: string) {
   const overviewWeekIds = [
     ...new Set([...standings.weeks.map(({ id }) => id), ...(showsNextWeek ? [nextWeek.id] : [])]),
   ].sort()
+  const matchupStats = computeMatchupStats(input.statsGames, input.seasonType)
   const overviews = Object.fromEntries(
     overviewWeekIds.map((id) => [
       id,
-      buildWeekOverview({ weekId: id, games: input.games, teams: input.teams, config, launchedAt }),
+      buildWeekOverview({ weekId: id, games: input.games, teams: input.teams, config, launchedAt, matchupStats }),
     ])
   )
   return {

@@ -1,8 +1,10 @@
 import { and, arrayContains, eq, inArray, or, sql } from "drizzle-orm"
 import { z } from "zod"
 import { db, schema } from "@/lib/db"
+import type { SeasonKind } from "@/lib/playoff-odds-types"
 import type { FantasyConfig } from "./config"
 import type { ManagerIdentity } from "./managers"
+import { computeMatchupStats, type MatchupStats } from "./matchup-stats"
 import { buildPickemStandings, type Prediction } from "./pickem"
 import {
   countUses,
@@ -45,6 +47,7 @@ export interface SeasonGame extends WeekGame {
   awayTeam: string
   homeScore: number | null
   awayScore: number | null
+  hasShootout?: boolean
 }
 
 export interface SavedLineup {
@@ -113,9 +116,18 @@ export function readSeasonGames(seasonId: string, gameTypes: string[]): Promise<
       status: gamesTable.status,
       isForfeit: gamesTable.isForfeit,
       hasBoxscore: gamesTable.hasBoxscore,
+      hasShootout: gamesTable.hasShootout,
     })
     .from(gamesTable)
     .where(scoredGames(seasonId, gameTypes))
+}
+
+export async function readSeasonType(seasonId: string): Promise<SeasonKind> {
+  const [row] = await db
+    .select({ seasonType: schema.seasons.seasonType })
+    .from(schema.seasons)
+    .where(eq(schema.seasons.id, seasonId))
+  return row?.seasonType === "summer" ? "summer" : "fall"
 }
 
 export function selectedPlayerIds(lineups: SavedLineup[]) {
@@ -161,12 +173,16 @@ async function readPlayerStats(seasonId: string, gameTypes: string[], selected: 
   return { skater, goalie }
 }
 
-async function readSeasonState(manager: ManagerIdentity, gameTypes: string[]) {
+async function readSeasonState(
+  manager: ManagerIdentity,
+  gameTypes: string[],
+  { includeOddsBaseline = true } = {}
+) {
   const { seasonId } = manager
   const { playerSeasons, players, teams } = schema
   const seasonGames = scoredGames(seasonId, gameTypes)
 
-  const [rosterRows, games, goaliesPlayed, lineupRows] = await Promise.all([
+  const [rosterRows, games, goaliesPlayed, lineupRows, seasonType, regularGames] = await Promise.all([
     db
       .select({
         id: playerSeasons.playerId,
@@ -187,6 +203,10 @@ async function readSeasonState(manager: ManagerIdentity, gameTypes: string[]) {
       .innerJoin(gamesTable, eq(gamesTable.id, goalieStats.gameId))
       .where(and(seasonGames, eq(goalieStats.isSub, false))),
     db.select().from(fantasyLineups).where(eq(fantasyLineups.managerId, manager.id)),
+    includeOddsBaseline ? readSeasonType(seasonId) : Promise.resolve<SeasonKind>("fall"),
+    includeOddsBaseline && !gameTypes.includes("regular")
+      ? readSeasonGames(seasonId, ["regular"])
+      : Promise.resolve<SeasonGame[] | null>(null),
   ])
 
   const lineups: SavedLineup[] = lineupRows.map(({ weekId, skaters, goalies, skaterBackups, goalieBackups }) => ({
@@ -202,6 +222,8 @@ async function readSeasonState(manager: ManagerIdentity, gameTypes: string[]) {
     players: roster,
     teams: [...new Map(rosterRows.map((row) => [row.teamSlug, { slug: row.teamSlug, name: row.team }])).values()],
     games,
+    statsGames: regularGames ? [...regularGames, ...games] : games,
+    seasonType,
     stats,
     lineups,
     playedInGoal: new Set(goaliesPlayed.map((row) => row.playerId)),
@@ -279,7 +301,8 @@ function pickemHistory(
   state: SeasonState,
   season: FantasySeason,
   predictions: Prediction[],
-  now: Date
+  now: Date,
+  precomputedStats?: MatchupStats
 ) {
   const { weeks, season: table } = buildPickemStandings({
     managers: [manager],
@@ -290,6 +313,7 @@ function pickemHistory(
     now,
   })
   const total = table.rows[0]
+  const matchupStats = precomputedStats ?? computeMatchupStats(state.statsGames, state.seasonType)
   return {
     correct: total?.correct ?? 0,
     goalError: total?.goalError ?? 0,
@@ -306,6 +330,7 @@ function pickemHistory(
           teams: state.teams,
           config: season.config,
           launchedAt: season.launchedAt,
+          matchupStats,
         }).games,
       }))
     ),
@@ -323,6 +348,7 @@ function buildWeekForm(manager: ManagerIdentity, { season, state, predictions }:
 
   const skaterAverage = pointsPerGame("skater", state.stats, state.games, season.config)
   const goalieAverage = pointsPerGame("goalie", state.stats, state.games, season.config)
+  const matchupStats = computeMatchupStats(state.statsGames, state.seasonType)
 
   return {
     teamName: manager.teamName,
@@ -333,6 +359,7 @@ function buildWeekForm(manager: ManagerIdentity, { season, state, predictions }:
       teams: state.teams,
       config: season.config,
       launchedAt: season.launchedAt,
+      matchupStats,
     }),
     week: { id: week.id, lockAt: week.lockAt.toISOString(), timeZone: season.config.lock.timeZone },
     noGames: weekGames(state, season, week.id).length === 0,
@@ -350,7 +377,7 @@ function buildWeekForm(manager: ManagerIdentity, { season, state, predictions }:
     lineup: state.lineups.find((saved) => saved.weekId === week.id)?.lineup ?? null,
     history: managerHistory(manager, state, season, now),
     predictions: predictions.filter(({ gameId }) => weekGames(state, season, week.id).some((game) => game.id === gameId)),
-    pickemHistory: pickemHistory(manager, state, season, predictions, now),
+    pickemHistory: pickemHistory(manager, state, season, predictions, now, matchupStats),
   }
 }
 
@@ -451,7 +478,7 @@ export async function saveLineup(
   const open = openWeek(now, season.config.lock)
   if (weekId < open.id) return { outcome: "locked", openWeekId: open.id }
 
-  const state = await readSeasonState(manager, season.config.gameTypes)
+  const state = await readSeasonState(manager, season.config.gameTypes, { includeOddsBaseline: false })
   if (weekGames(state, season, weekId).length === 0) return { outcome: "no-games" }
 
   const errors = validateLineup(lineup, capContext(state, season, weekId))
@@ -487,7 +514,7 @@ export async function adminSaveLineup(
   { overrideCap = false } = {},
   now = new Date()
 ): Promise<AdminSaveResult> {
-  const state = await readSeasonState(manager, season.config.gameTypes)
+  const state = await readSeasonState(manager, season.config.gameTypes, { includeOddsBaseline: false })
   if (weekGames(state, season, weekId).length === 0) return { outcome: "no-games" }
   const open = openWeek(now, season.config.lock).id
 

@@ -2257,7 +2257,7 @@ function fillOutcomeCdf(
  * Normalizes the matchup-closeness extra-time scaling so the league-average OT+SO rate across
  * the season's matchups equals the calibrated target (closeness alone can only lower the rate).
  */
-function computeExtraTimeNorm(
+export function computeExtraTimeNorm(
   pairs: ReadonlyArray<readonly [number, number]>,
   strengths: number[]
 ): number {
@@ -2266,6 +2266,20 @@ function computeExtraTimeNorm(
   for (const [a, h] of pairs) sum += extraTimeCloseness(log5(strengths[h], strengths[a]))
   const mean = sum / pairs.length
   return mean > 0 ? 1 / mean : 1
+}
+
+/**
+ * Single-game regular-season home win probability using the exact same Log5 + calibrated OT/SO
+ * outcome model as the playoff-odds engine, without running a Monte Carlo simulation.
+ */
+export function computeRegularGameWinProb(
+  homeStrength: number,
+  awayStrength: number,
+  calibration: CalibrationProfile,
+  extraNorm = 1
+): number {
+  const scratch = new Float64Array(5)
+  return fillOutcomeCdf(log5(homeStrength, awayStrength), calibration, extraNorm, scratch, 0)
 }
 
 function sampleRegMargin(u: number, cdf: readonly number[]): number {

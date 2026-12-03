@@ -102,6 +102,44 @@ describe("WeekOverviewPanel", () => {
     expect(text).toMatch(/Bye:\s*Bears/)
     expect(text).not.toMatch(/lock/i)
   })
+
+  it("shows win odds on upcoming game cards and keeps Final scores on completed games", async () => {
+    const withOdds: WeekOverview = {
+      ...overview,
+      games: [
+        overview.games[0],
+        { ...overview.games[1], odds: { away: 64, home: 36 } },
+      ],
+    }
+    await render(<WeekOverviewPanel overview={withOdds} />)
+
+    const [finalCard, upcomingCard] = [...container.querySelectorAll("li")]
+    expect(finalCard.textContent).toContain("Final")
+    expect(finalCard.textContent).not.toContain("Win odds")
+    expect(finalCard.querySelectorAll('a[href="/playoff-odds"]')).toHaveLength(0)
+    expect(upcomingCard.textContent).toContain("Win odds")
+    expect(upcomingCard.textContent).toContain("64%")
+    expect(upcomingCard.textContent).toContain("36%")
+    const oddsLinks = [...upcomingCard.querySelectorAll<HTMLAnchorElement>('a[href="/playoff-odds"]')]
+    expect(oddsLinks.map((a) => a.textContent)).toEqual(["Win odds", "64% win odds", "36% win odds"])
+    expect(upcomingCard.textContent).not.toMatch(/lock/i)
+  })
+
+  it("omits win odds when showOdds is false", async () => {
+    const withOdds: WeekOverview = {
+      ...overview,
+      games: [
+        overview.games[0],
+        { ...overview.games[1], odds: { away: 64, home: 36 } },
+      ],
+    }
+    await render(<WeekOverviewPanel overview={withOdds} showOdds={false} />)
+
+    const [, upcomingCard] = [...container.querySelectorAll("li")]
+    expect(upcomingCard.textContent).not.toContain("Win odds")
+    expect(upcomingCard.textContent).not.toContain("64%")
+    expect(upcomingCard.textContent).not.toContain("36%")
+  })
 })
 
 const pageData: FantasyPageData = {
@@ -834,6 +872,61 @@ describe("ManagerPanel", () => {
     expect(panel.getAttribute("data-state")).toBe("inactive")
   })
 
+  it("hides win odds on the Lineup tab overview while showing them in the Predictions tab", async () => {
+    const withOddsForm = {
+      ...form,
+      overview: {
+        ...overview,
+        games: [
+          overview.games[0],
+          { ...overview.games[1], odds: { away: 64, home: 36 } },
+        ],
+      },
+    }
+    await render(<ManagerPanel managerId={7} form={withOddsForm} token="t" />)
+
+    const overviewText = container.querySelector('[aria-label="Week overview"]')?.textContent ?? ""
+    expect(overviewText).not.toContain("Win odds")
+    expect(overviewText).not.toContain("64%")
+    expect(overviewText).not.toContain("36%")
+
+    await activate(tab("Predictions"))
+    const predictionsPanel = container.querySelector('[role="tabpanel"][data-state="active"]')?.textContent ?? ""
+    expect(predictionsPanel).toContain("64% win")
+    expect(predictionsPanel).toContain("36% win")
+  })
+
+  it("asks before following a Pick'em odds link when there are unsaved changes", async () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false)
+    const withOddsForm = {
+      ...form,
+      overview: {
+        ...overview,
+        games: [
+          overview.games[0],
+          { ...overview.games[1], odds: { away: 64, home: 36 } },
+        ],
+      },
+    }
+    await render(<ManagerPanel managerId={7} form={withOddsForm} token="t" />)
+    await activate(tab("Predictions"))
+    const score = container.querySelector<HTMLInputElement>('input[aria-label^="Seals score"]')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(score, "3")
+      score.dispatchEvent(new Event("input", { bubbles: true }))
+    })
+
+    const oddsLink = container.querySelector<HTMLAnchorElement>('[role="tabpanel"][data-state="active"] a[href="/playoff-odds"]')!
+    const click = new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 })
+    await act(async () => {
+      oddsLink.dispatchEvent(click)
+    })
+
+    expect(confirm).toHaveBeenCalledWith("Discard your unsaved changes?")
+    expect(click.defaultPrevented).toBe(true)
+    confirm.mockRestore()
+  })
+
   it("shows the season totals, with a link to the full results", async () => {
     await render(<ManagerPanel managerId={7} form={{ ...form, history: { points: 42, weeks: [] } }} token="t" />)
 
@@ -1032,6 +1125,49 @@ describe("PredictionsFormPanel", () => {
     expect(JSON.parse(init.body)).toEqual({ weekId: "2026-11-07", predictions: [{ gameId: "g1", homeScore: 4, awayScore: 2 }] })
     expect(init.headers.Authorization).toBe("Bearer secret")
     expect(container.textContent).toContain("Saved")
+  })
+
+  it("shows win odds and GF/gm & GA/gm indicators per team while picking, omitting missing averages", async () => {
+    const enriched: WeekOverview = {
+      ...overview,
+      games: [
+        { ...overview.games[0], result: null, odds: { away: 70, home: 30 } },
+        overview.games[1],
+      ],
+      teamGoalAverages: {
+        yetis: { gp: 6, gfPerGame: 4.5, gaPerGame: 1.8 },
+        seals: { gp: 6, gfPerGame: 1.5, gaPerGame: 5.2 },
+      },
+    }
+    await render(<PredictionsFormPanel overview={enriched} saved={[]} week={week} token="t" />)
+
+    const [firstRow, secondRow] = [...container.querySelectorAll("li")]
+    expect(firstRow.textContent).toContain("Win odds: Yetis 70%, Seals 30%")
+    expect(firstRow.textContent).toContain("70% win")
+    expect(firstRow.textContent).toContain("30% win")
+    expect(firstRow.textContent).toContain("4.5 GF/gm")
+    expect(firstRow.textContent).toContain("1.8 GA/gm")
+    expect(firstRow.textContent).toContain("1.5 GF/gm")
+    expect(firstRow.textContent).toContain("5.2 GA/gm")
+    // Second game has neither odds nor goal averages (0 GP): no misleading 0.0 or win odds shown.
+    expect(secondRow.textContent).not.toContain("GF/gm")
+    expect(secondRow.textContent).not.toContain("GA/gm")
+    expect(secondRow.textContent).not.toContain("Win odds")
+
+    const barSegments = [...firstRow.querySelectorAll<HTMLDivElement>(".basis-0")]
+    expect(barSegments).toHaveLength(2)
+    const styles = barSegments.map((el) => el.getAttribute("style") ?? "")
+    expect(styles[0]).toContain("flex-grow: 70")
+    expect(styles[0]).toMatch(/rgb\(211, 211, 211\)|#D3D3D3/i)
+    expect(styles[1]).toContain("flex-grow: 30")
+    expect(styles[1]).toMatch(/rgb\(149, 184, 147\)|#95B893/i)
+
+    const firstOddsLink = firstRow.querySelector<HTMLAnchorElement>('a[href="/playoff-odds"]')
+    expect(firstOddsLink).not.toBeNull()
+    expect(firstOddsLink?.textContent).toContain("70% win")
+    expect(firstOddsLink?.textContent).toContain("30% win")
+    expect(firstOddsLink?.querySelectorAll(".basis-0")).toHaveLength(2)
+    expect(secondRow.querySelector('a[href="/playoff-odds"]')).toBeNull()
   })
 })
 

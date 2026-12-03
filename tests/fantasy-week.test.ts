@@ -155,4 +155,49 @@ describe("buildWeekOverview", () => {
       ["late", null],
     ])
   })
+
+  it("attaches win odds to upcoming games and team GF/gm & GA/gm averages from completed games", () => {
+    const result = buildWeekOverview({
+      weekId: "2026-11-14",
+      games: [
+        game("g1", { date: "2026-11-07", homeTeam: "seals", awayTeam: "yetis", homeScore: 6, awayScore: 1, status: "final" }),
+        game("g2", { date: "2026-11-14", homeTeam: "seals", awayTeam: "yetis", homeScore: null, awayScore: null, status: "upcoming" }),
+        game("g3", { date: "2026-11-14", homeTeam: "tbd", awayTeam: "owls", homeScore: null, awayScore: null, status: "upcoming" }),
+      ],
+      teams: TEAMS,
+      config: DEFAULT_FANTASY_CONFIG,
+      launchedAt: LAUNCHED,
+    })
+
+    expect(result.games[0].odds).toBeDefined()
+    expect(result.games[0].odds!.home).toBeGreaterThan(50)
+    expect(result.games[0].odds!.home + result.games[0].odds!.away).toBe(100)
+    expect(result.games[1].odds).toBeUndefined()
+    expect(result.teamGoalAverages).toEqual({
+      seals: { gp: 1, gfPerGame: 6, gaPerGame: 1 },
+      yetis: { gp: 1, gfPerGame: 1, gaPerGame: 6 },
+    })
+  })
+
+  it("uses statsGames for playoff contests so playoff matchups still get regular-season odds and averages", () => {
+    const playoffConfig = { ...DEFAULT_FANTASY_CONFIG, gameTypes: ["playoff"] }
+    const result = buildWeekOverview({
+      weekId: "2026-11-14",
+      games: [
+        game("p1", { date: "2026-11-14", gameType: "playoff", homeTeam: "seals", awayTeam: "yetis", homeScore: null, awayScore: null, status: "upcoming" }),
+      ],
+      statsGames: [
+        game("r1", { date: "2026-11-07", gameType: "regular", homeTeam: "seals", awayTeam: "yetis", homeScore: 5, awayScore: 2, status: "final" }),
+      ],
+      teams: TEAMS,
+      config: playoffConfig,
+      launchedAt: LAUNCHED,
+    })
+
+    expect(result.games[0].odds!.home).toBeGreaterThan(50)
+    expect(result.teamGoalAverages).toEqual({
+      seals: { gp: 1, gfPerGame: 5, gaPerGame: 2 },
+      yetis: { gp: 1, gfPerGame: 2, gaPerGame: 5 },
+    })
+  })
 })
