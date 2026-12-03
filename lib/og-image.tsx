@@ -1,6 +1,7 @@
 import { ImageResponse } from 'next/og'
 import { readFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
+import { deflateSync, inflateSync } from 'node:zlib'
 import { getTeamLogoUrl } from './team-logos'
 import { getTeamLogoColor } from './team-logo-colors'
 import { getTeamChartColor, resolveTeamColor } from './chart-colors'
@@ -51,6 +52,414 @@ function BashWatermark() {
       <div style={{ fontSize: 20, fontWeight: 600, color: '#999' }}>www.bayareastreethockey.com</div>
       <img src={bashLogoBase64()} width={36} height={36} alt="" />
     </div>
+  )
+}
+
+function crc32(buf: Buffer): number {
+  let c = 0xffffffff
+  for (let i = 0; i < buf.length; i++) {
+    c ^= buf[i]
+    for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (c & 1 ? 0xedb88320 : 0)
+  }
+  return (c ^ 0xffffffff) >>> 0
+}
+
+function pngChunk(type: string, data: Buffer): Buffer {
+  const len = Buffer.alloc(4)
+  len.writeUInt32BE(data.length, 0)
+  const typeBuf = Buffer.from(type, 'ascii')
+  const crc = Buffer.alloc(4)
+  crc.writeUInt32BE(crc32(Buffer.concat([typeBuf, data])), 0)
+  return Buffer.concat([len, typeBuf, data, crc])
+}
+
+/**
+ * Decodes 4-bit indexed `public/logo.png` and un-premultiplies outer white-matted
+ * anti-aliasing into clean 8-bit RGBA alpha while filling the interior ring with
+ * solid #FAF8F5 so the crest stays sharp on dark backgrounds.
+ */
+function readCleanBashLogoBase64(): string {
+  const fullPath = join(process.cwd(), 'public', 'logo.png')
+  const buf = readFileSync(fullPath)
+  const pngSig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
+  if (buf.length < 24 || !buf.subarray(0, 8).equals(pngSig)) {
+    return `data:image/png;base64,${buf.toString('base64')}`
+  }
+
+  let pos = 8
+  let width = 0
+  let height = 0
+  let bitDepth = 0
+  let colorType = 0
+  const idats: Buffer[] = []
+  const plte: Array<[number, number, number]> = []
+  let trns: number[] = []
+
+  while (pos + 12 <= buf.length) {
+    const len = buf.readUInt32BE(pos)
+    const type = buf.subarray(pos + 4, pos + 8).toString('ascii')
+    const data = buf.subarray(pos + 8, pos + 8 + len)
+    if (type === 'IHDR') {
+      width = data.readUInt32BE(0)
+      height = data.readUInt32BE(4)
+      bitDepth = data[8]
+      colorType = data[9]
+    } else if (type === 'IDAT') {
+      idats.push(data)
+    } else if (type === 'PLTE') {
+      for (let j = 0; j + 2 < data.length; j += 3) {
+        plte.push([data[j], data[j + 1], data[j + 2]])
+      }
+    } else if (type === 'tRNS') {
+      trns = [...data]
+    }
+    pos += 12 + len
+  }
+
+  if (bitDepth !== 4 || colorType !== 3 || width === 0 || height === 0 || plte.length === 0) {
+    return `data:image/png;base64,${buf.toString('base64')}`
+  }
+
+  const raw = inflateSync(Buffer.concat(idats))
+  const stride = Math.ceil((width * bitDepth) / 8)
+  const idxGrid = Array.from({ length: height }, () => new Uint8Array(width))
+  let rpos = 0
+  let prevRow = new Uint8Array(stride)
+
+  for (let y = 0; y < height; y++) {
+    const filter = raw[rpos++]
+    const row = new Uint8Array(stride)
+    for (let x = 0; x < stride; x++) {
+      const val = raw[rpos++]
+      const a = x > 0 ? row[x - 1] : 0
+      const b = prevRow[x]
+      const c = x > 0 ? prevRow[x - 1] : 0
+      let out = val
+      if (filter === 1) out = (val + a) & 0xff
+      else if (filter === 2) out = (val + b) & 0xff
+      else if (filter === 3) out = (val + ((a + b) >> 1)) & 0xff
+      else if (filter === 4) {
+        const p = a + b - c
+        const pa = Math.abs(p - a)
+        const pb = Math.abs(p - b)
+        const pc = Math.abs(p - c)
+        out = (val + (pa <= pb && pa <= pc ? a : pb <= pc ? b : c)) & 0xff
+      }
+      row[x] = out
+    }
+    prevRow = row
+    for (let x = 0; x < width; x++) {
+      idxGrid[y][x] = x % 2 === 0 ? row[x >> 1] >> 4 : row[x >> 1] & 0xf
+    }
+  }
+
+  const isOutside = Array.from({ length: height }, () => new Uint8Array(width))
+  const queue: number[] = []
+  const seed = (sx: number, sy: number) => {
+    const idx = idxGrid[sy][sx]
+    const alpha = idx < trns.length ? trns[idx] : 255
+    if (alpha === 0 && !isOutside[sy][sx]) {
+      isOutside[sy][sx] = 1
+      queue.push(sx, sy)
+    }
+  }
+  seed(0, 0)
+  seed(width - 1, 0)
+  seed(0, height - 1)
+  seed(width - 1, height - 1)
+
+  let head = 0
+  while (head < queue.length) {
+    const cx = queue[head++]
+    const cy = queue[head++]
+    for (const [dx, dy] of [
+      [1, 0],
+      [-1, 0],
+      [0, 1],
+      [0, -1],
+    ]) {
+      const nx = cx + dx
+      const ny = cy + dy
+      if (nx < 0 || nx >= width || ny < 0 || ny >= height || isOutside[ny][nx]) continue
+      const idx = idxGrid[ny][nx]
+      const alpha = idx < trns.length ? trns[idx] : 255
+      if (alpha === 0) {
+        isOutside[ny][nx] = 1
+        queue.push(nx, ny)
+      }
+    }
+  }
+
+  const rgbaRows = Buffer.alloc(height * (1 + width * 4))
+  for (let y = 0; y < height; y++) {
+    const rowStart = y * (1 + width * 4)
+    rgbaRows[rowStart] = 0
+    for (let x = 0; x < width; x++) {
+      const p = rowStart + 1 + x * 4
+      const idx = idxGrid[y][x]
+      const baseAlpha = idx < trns.length ? trns[idx] : 255
+      if (baseAlpha === 0) {
+        if (!isOutside[y][x]) {
+          rgbaRows[p] = 250
+          rgbaRows[p + 1] = 248
+          rgbaRows[p + 2] = 245
+          rgbaRows[p + 3] = 255
+        }
+        continue
+      }
+
+      const [r, g, b] = plte[idx] ?? [1, 1, 1]
+      let touchesOutside = false
+      for (let dy = -2; dy <= 2 && !touchesOutside; dy++) {
+        for (let dx = -2; dx <= 2; dx++) {
+          const nx = x + dx
+          const ny = y + dy
+          if (nx >= 0 && nx < width && ny >= 0 && ny < height && isOutside[ny][nx]) {
+            touchesOutside = true
+            break
+          }
+        }
+      }
+
+      if (touchesOutside) {
+        const lum = (r + g + b) / (3 * 255)
+        rgbaRows[p] = 1
+        rgbaRows[p + 1] = 1
+        rgbaRows[p + 2] = 1
+        rgbaRows[p + 3] = Math.max(0, Math.min(255, Math.round((1 - lum) * 255)))
+      } else {
+        rgbaRows[p] = r
+        rgbaRows[p + 1] = g
+        rgbaRows[p + 2] = b
+        rgbaRows[p + 3] = 255
+      }
+    }
+  }
+
+  const ihdr = Buffer.alloc(13)
+  ihdr.writeUInt32BE(width, 0)
+  ihdr.writeUInt32BE(height, 4)
+  ihdr[8] = 8
+  ihdr[9] = 6
+
+  const outPng = Buffer.concat([
+    pngSig,
+    pngChunk('IHDR', ihdr),
+    pngChunk('IDAT', deflateSync(rgbaRows)),
+    pngChunk('IEND', Buffer.alloc(0)),
+  ])
+  return `data:image/png;base64,${outPng.toString('base64')}`
+}
+
+type OGFontOption = NonNullable<ConstructorParameters<typeof ImageResponse>[1]>['fonts']
+
+function readBaseOGFonts(): OGFontOption {
+  const fontsDir = join(process.cwd(), 'public', 'og-fonts')
+  const specs: Array<{ file: string; name: string; weight: 600 | 800 }> = [
+    { file: 'BarlowCondensed-ExtraBold.ttf', name: 'Barlow Condensed', weight: 800 },
+    { file: 'Inter-SemiBold.ttf', name: 'Inter', weight: 600 },
+  ]
+  const loaded: NonNullable<OGFontOption> = []
+  for (const spec of specs) {
+    const fontPath = join(fontsDir, spec.file)
+    if (!existsSync(fontPath)) continue
+    loaded.push({
+      name: spec.name,
+      data: readFileSync(fontPath),
+      weight: spec.weight,
+      style: 'normal',
+    })
+  }
+  return loaded.length > 0 ? loaded : undefined
+}
+
+export function generateBaseOGImage() {
+  const crestWidth = 336
+  const crestHeight = Math.round((crestWidth * 419) / 400)
+  const scale = crestWidth / 400
+  const inset = 6
+  const shadowLeft = Math.round((32 + inset) * scale)
+  const shadowTop = Math.round((35 + inset) * scale)
+  const shadowWidth = Math.round((334 - inset * 2) * scale)
+  const shadowHeight = Math.round((348 - inset * 2) * scale)
+
+  return new ImageResponse(
+    (
+      <div
+        style={{
+          width: '100%',
+          height: '100%',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          position: 'relative',
+          backgroundColor: '#111317',
+          backgroundImage:
+            'radial-gradient(circle at 28% 50%, rgba(243, 101, 39, 0.16) 0%, rgba(243, 101, 39, 0.03) 34%, rgba(17, 19, 23, 0) 62%), linear-gradient(155deg, #191C22 0%, #101216 100%)',
+        }}
+      >
+        <svg
+          width={1200}
+          height={630}
+          viewBox="0 0 1200 630"
+          style={{
+            position: 'absolute',
+            top: 0,
+            left: 0,
+            width: 1200,
+            height: 630,
+          }}
+        >
+          {/* Outer rink boards */}
+          <rect
+            x={42}
+            y={38}
+            width={1116}
+            height={554}
+            rx={88}
+            ry={88}
+            fill="none"
+            stroke="rgba(255, 255, 255, 0.075)"
+            strokeWidth={2}
+          />
+          {/* Left & right goal lines */}
+          <line x1={130} y1={38} x2={130} y2={592} stroke="rgba(243, 101, 39, 0.2)" strokeWidth={1.75} />
+          <line x1={1070} y1={38} x2={1070} y2={592} stroke="rgba(243, 101, 39, 0.2)" strokeWidth={1.75} />
+          {/* Left & right blue lines */}
+          <line x1={442} y1={38} x2={442} y2={592} stroke="rgba(96, 165, 250, 0.18)" strokeWidth={2.5} />
+          <line x1={758} y1={38} x2={758} y2={592} stroke="rgba(96, 165, 250, 0.18)" strokeWidth={2.5} />
+          {/* Center line & center-ice circle */}
+          <line x1={600} y1={38} x2={600} y2={592} stroke="rgba(243, 101, 39, 0.22)" strokeWidth={2.5} />
+          <circle cx={600} cy={315} r={88} fill="none" stroke="rgba(243, 101, 39, 0.16)" strokeWidth={1.75} />
+          <circle cx={600} cy={315} r={4} fill="rgba(243, 101, 39, 0.24)" />
+          {/* Right-side goalie crease */}
+          <path
+            d="M 1070 263 A 52 52 0 0 0 1070 367 Z"
+            fill="rgba(96, 165, 250, 0.09)"
+            stroke="rgba(243, 101, 39, 0.26)"
+            strokeWidth={1.75}
+          />
+          {/* Corner faceoff dots */}
+          <circle cx={232} cy={165} r={3.5} fill="rgba(255, 255, 255, 0.1)" />
+          <circle cx={232} cy={465} r={3.5} fill="rgba(255, 255, 255, 0.1)" />
+          <circle cx={968} cy={165} r={3.5} fill="rgba(255, 255, 255, 0.1)" />
+          <circle cx={968} cy={465} r={3.5} fill="rgba(255, 255, 255, 0.1)" />
+        </svg>
+
+        {/* Full-width top orange accent bar */}
+        <div
+          style={{
+            position: 'absolute',
+            top: 0,
+            left: 0,
+            width: 1200,
+            height: 6,
+            backgroundColor: '#F36527',
+          }}
+        />
+
+        <div
+          style={{
+            display: 'flex',
+            flexDirection: 'row',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 52,
+            paddingLeft: 76,
+            paddingRight: 132,
+          }}
+        >
+          <div
+            style={{
+              position: 'relative',
+              width: crestWidth,
+              height: crestHeight,
+              display: 'flex',
+              flexShrink: 0,
+            }}
+          >
+            <div
+              style={{
+                position: 'absolute',
+                left: shadowLeft,
+                top: shadowTop,
+                width: shadowWidth,
+                height: shadowHeight,
+                borderRadius: '9999px',
+                backgroundColor: 'transparent',
+                boxShadow: '0 26px 58px rgba(0, 0, 0, 0.72), 0 8px 20px rgba(0, 0, 0, 0.48)',
+              }}
+            />
+            <img
+              src={readCleanBashLogoBase64()}
+              width={crestWidth}
+              height={crestHeight}
+              alt=""
+              style={{
+                position: 'relative',
+                width: crestWidth,
+                height: crestHeight,
+              }}
+            />
+          </div>
+
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              justifyContent: 'center',
+              alignItems: 'flex-start',
+            }}
+          >
+            <div
+              style={{
+                fontFamily: 'Barlow Condensed',
+                fontWeight: 800,
+                fontSize: 88,
+                lineHeight: 0.92,
+                letterSpacing: '-0.02em',
+                color: '#F5F3EF',
+              }}
+            >
+              BAY AREA
+            </div>
+            <div
+              style={{
+                fontFamily: 'Barlow Condensed',
+                fontWeight: 800,
+                fontSize: 88,
+                lineHeight: 0.94,
+                letterSpacing: '-0.02em',
+                color: '#F5F3EF',
+              }}
+            >
+              STREET HOCKEY
+            </div>
+            <div
+              style={{
+                width: 88,
+                height: 6,
+                backgroundColor: '#F36527',
+                marginTop: 22,
+                marginBottom: 18,
+              }}
+            />
+            <div
+              style={{
+                fontFamily: 'Inter',
+                fontWeight: 600,
+                fontSize: 24,
+                letterSpacing: '0.2em',
+                color: '#B5AEA5',
+              }}
+            >
+              EST. 1991
+            </div>
+          </div>
+        </div>
+      </div>
+    ),
+    { ...ogSize, fonts: readBaseOGFonts() }
   )
 }
 

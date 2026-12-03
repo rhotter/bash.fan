@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import nextConfig from '../next.config.mjs'
-import { generateDraftOGImage, generateGameOGImage, generateTeamOGImage } from '@/lib/og-image'
+import { generateBaseOGImage, generateDraftOGImage, generateGameOGImage, generateTeamOGImage } from '@/lib/og-image'
 
 const require = createRequire(import.meta.url)
 // Use the same glob implementations/options as Next's file-tracing collector.
@@ -53,6 +53,11 @@ afterEach(() => {
 
 describe('Open Graph assets in serverless functions', () => {
   it.each([
+    {
+      name: 'site base', route: '/opengraph-image',
+      assets: ['public/logo.png', 'public/og-fonts/BarlowCondensed-ExtraBold.ttf', 'public/og-fonts/Inter-SemiBold.ttf'],
+      render: () => generateBaseOGImage(),
+    },
     {
       name: 'draft with date and location', route: '/draft/[season]/opengraph-image',
       assets: ['public/logo.png', 'public/images/draft-logo-sm.png'],
