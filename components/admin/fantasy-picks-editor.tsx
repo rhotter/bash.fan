@@ -65,13 +65,14 @@ export function FantasyPicksEditor({ picks, adminUrl, pageHref }: { picks: Admin
             {/* Both stay mounted, so switching tabs keeps what's been typed. */}
             <TabsContent value="lineup" forceMount className="data-[state=inactive]:hidden">
               <div className="mt-4">
-                <WeekOverviewPanel overview={form.overview} />
+                <WeekOverviewPanel overview={form.overview} showOdds={false} />
               </div>
               <LineupFormPanel form={form} adminUrl={adminUrl} onSaved={onSaved} onDirtyChange={setLineupDirty} />
             </TabsContent>
             <TabsContent value="predictions" forceMount className="data-[state=inactive]:hidden">
               <PredictionsFormPanel
                 onDirtyChange={setPredictionsDirty}
+                onLeave={confirmLeave}
                 overview={form.overview}
                 saved={form.predictions}
                 week={form.week}

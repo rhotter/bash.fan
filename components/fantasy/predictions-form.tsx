@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useState, type ChangeEvent, type FormEvent } from "react"
+import { useEffect, useState, type ChangeEvent, type FormEvent, type MouseEvent } from "react"
 import { PickRow, pickedSide, SIDES, type Side } from "@/components/fantasy/pick-row"
 import { UnsavedBadge } from "@/components/fantasy/unsaved-badge"
 import { ByeTeams } from "@/components/fantasy/week-overview"
@@ -89,6 +89,7 @@ export function PredictionsFormPanel({
   saved,
   week,
   onDirtyChange,
+  onLeave,
   ...target
 }: {
   overview: WeekOverview
@@ -96,6 +97,8 @@ export function PredictionsFormPanel({
   week: { id: string }
   /** Told whether there's something unsaved. Leaving the form counts as nothing unsaved. */
   onDirtyChange?: (dirty: boolean) => void
+  /** Optional click guard when a link inside the form would navigate away. */
+  onLeave?: (event: MouseEvent) => void
 } & SaveTarget) {
   const isAdmin = target.adminUrl !== undefined
   const [boxes, setBoxes] = useState(() => initialBoxes(overview, saved))
@@ -175,11 +178,17 @@ export function PredictionsFormPanel({
             {reads.map(({ game, home, away, picked, tied }) => {
               const matchup = `${game.home.name} vs ${game.away.name}`
               const entered = home !== "" || away !== ""
+              const awayAvg = overview.teamGoalAverages?.[game.away.slug]
+              const homeAvg = overview.teamGoalAverages?.[game.home.slug]
+              const goalAverages = awayAvg || homeAvg ? { away: awayAvg, home: homeAvg } : undefined
               return (
                 <li key={game.id}>
                   <PickRow
                     game={game}
                     picked={picked}
+                    odds={game.odds}
+                    onOddsClick={onLeave}
+                    goalAverages={goalAverages}
                     scores={Object.fromEntries(
                       SIDES.map((side) => [
                         side,

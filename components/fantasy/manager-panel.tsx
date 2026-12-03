@@ -79,7 +79,7 @@ export function ManagerPanel({ form, token, managerId }: { form: LineupForm; tok
         <TabsContent value="lineup" forceMount className="data-[state=inactive]:hidden">
           {/* Only here: Predictions list the same games themselves. */}
           <div className="mt-4">
-            <WeekOverviewPanel overview={form.overview} />
+            <WeekOverviewPanel overview={form.overview} showOdds={false} />
           </div>
           {form.closed ? (
             lineup ? (
@@ -116,6 +116,7 @@ export function ManagerPanel({ form, token, managerId }: { form: LineupForm; tok
               token={token}
               onSaved={onSaved}
               onDirtyChange={setPredictionsDirty}
+              onLeave={confirmLeave}
             />
           )}
         </TabsContent>

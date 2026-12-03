@@ -52,6 +52,14 @@ afterEach(() => {
 })
 
 describe('Open Graph assets in serverless functions', () => {
+  it('ships a static 1200×630 PNG and alt text for the default site preview', () => {
+    const image = readFileSync(join(projectRoot, 'app/opengraph-image.png'))
+    expect(image.subarray(0, 8)).toEqual(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
+    expect(image.readUInt32BE(16)).toBe(1200)
+    expect(image.readUInt32BE(20)).toBe(630)
+    expect(readFileSync(join(projectRoot, 'app/opengraph-image.alt.txt'), 'utf8').trim()).toBeTruthy()
+  })
+
   it.each([
     {
       name: 'draft with date and location', route: '/draft/[season]/opengraph-image',

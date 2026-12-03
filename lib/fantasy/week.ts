@@ -1,7 +1,16 @@
 import { TZDate } from "@date-fns/tz"
 import { addDays, format, getDay, set, subDays } from "date-fns"
+import type { SeasonKind } from "@/lib/playoff-odds-types"
 import { closingDayOnOrAfter, type FantasyConfig } from "./config"
 import type { SeasonGame } from "./lineups"
+import {
+  computeMatchupStats,
+  type GameWinOdds,
+  type MatchupStats,
+  type TeamGoalAverage,
+} from "./matchup-stats"
+
+export type { GameWinOdds, TeamGoalAverage } from "./matchup-stats"
 
 type LockRule = FantasyConfig["lock"]
 
@@ -158,6 +167,8 @@ export interface WeekOverviewGame {
   /** The day and time the game starts, such as "Sat 9:00a". */
   startLabel: string
   result: { homeScore: number; awayScore: number } | null
+  /** Pre-game win probabilities (whole %, summing to 100). Omitted for final or TBD games. */
+  odds?: GameWinOdds
 }
 
 export interface WeekOverview {
@@ -165,6 +176,8 @@ export interface WeekOverview {
   games: WeekOverviewGame[]
   /** Teams with no game this Week. Empty when the Week has no games. */
   byeTeams: TeamRef[]
+  /** Per-team season GF/gm and GA/gm (keyed by team slug) for teams playing this Week with at least 1 final non-forfeit game. */
+  teamGoalAverages?: Record<string, TeamGoalAverage>
 }
 
 interface Input {
@@ -173,28 +186,58 @@ interface Input {
   teams: TeamRef[]
   config: FantasyConfig
   launchedAt: Date
+  /** Optional games used for strength/goal-rate baselines (e.g. regular-season games during a playoff contest). */
+  statsGames?: SeasonGame[]
+  seasonType?: SeasonKind
+  /** Precomputed matchup stats when building multiple weeks in one pass. */
+  matchupStats?: MatchupStats
 }
 
 /** The shared Week view: its counting games, ordered by start. Plain data for the page cache. */
-export function buildWeekOverview({ weekId, games, teams, config, launchedAt }: Input): WeekOverview {
+export function buildWeekOverview({
+  weekId,
+  games,
+  teams,
+  config,
+  launchedAt,
+  statsGames,
+  seasonType,
+  matchupStats,
+}: Input): WeekOverview {
   const names = new Map(teams.map((team) => [team.slug, team]))
   const ref = (slug: string): TeamRef => names.get(slug) ?? { slug, name: slug }
+  const stats = matchupStats ?? computeMatchupStats(statsGames ?? games, seasonType)
 
   const weekGames = games
     .filter((game) => countsForGame(game, launchedAt, config) && gameWeekId(game, config.lock) === weekId)
     .sort((a, b) => scheduledStart(a, config.lock).getTime() - scheduledStart(b, config.lock).getTime())
-    .map((game) => ({
-      id: game.id,
-      home: ref(game.homeTeam),
-      away: ref(game.awayTeam),
-      startLabel: `${format(new Date(`${game.date}T12:00:00`), "EEE")} ${game.time}`,
-      result:
+    .map((game): WeekOverviewGame => {
+      const result =
         game.status === "final" && game.homeScore !== null && game.awayScore !== null
           ? { homeScore: game.homeScore, awayScore: game.awayScore }
-          : null,
-    }))
+          : null
+      const odds = result === null ? stats.oddsForGame(game) : null
+      return {
+        id: game.id,
+        home: ref(game.homeTeam),
+        away: ref(game.awayTeam),
+        startLabel: `${format(new Date(`${game.date}T12:00:00`), "EEE")} ${game.time}`,
+        result,
+        ...(odds ? { odds } : {}),
+      }
+    })
   const playing = new Set(weekGames.flatMap(({ home, away }) => [home.slug, away.slug]))
-  return { weekId, games: weekGames, byeTeams: weekGames.length === 0 ? [] : teams.filter((team) => !playing.has(team.slug)) }
+  const teamGoalAverages: Record<string, TeamGoalAverage> = {}
+  for (const slug of playing) {
+    const avg = stats.teamGoalAverages[slug]
+    if (avg) teamGoalAverages[slug] = avg
+  }
+  return {
+    weekId,
+    games: weekGames,
+    byeTeams: weekGames.length === 0 ? [] : teams.filter((team) => !playing.has(team.slug)),
+    ...(Object.keys(teamGoalAverages).length > 0 ? { teamGoalAverages } : {}),
+  }
 }
 
 // Week ids are calendar dates, so they're formatted without shifting through a time zone.
