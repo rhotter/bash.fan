@@ -74,7 +74,7 @@ export function playersForSlot({ players, goalieSlot, chosen, current, defaultGo
     .filter((player) => {
       if (player.id === current) return true
       if (chosen.has(player.id)) return false
-      return goalieSlot ? everyGoalie || defaultGoalieIds.has(player.id) : !player.isGoalie
+      return !goalieSlot || everyGoalie || defaultGoalieIds.has(player.id)
     })
     .map((player) => ({
       id: player.id,
@@ -83,6 +83,6 @@ export function playersForSlot({ players, goalieSlot, chosen, current, defaultGo
       isGoalie: player.isGoalie,
       onBye: player.onBye,
       usesLeft: goalieSlot ? player.goalieUsesLeft : player.skaterUsesLeft,
-      pointsPerGame: player.pointsPerGame,
+      pointsPerGame: goalieSlot ? player.goaliePointsPerGame : player.skaterPointsPerGame,
     }))
 }

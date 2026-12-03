@@ -287,8 +287,8 @@ describe("validateLineup", () => {
     expect(check(lineup({ skaters: [1, 2, 99] }))).toContain("not-rostered")
   })
 
-  it("keeps roster goalies out of skater slots", () => {
-    expect(check(lineup({ skaters: [1, 2, 10], goalies: [11] }))).toContain("wrong-kind")
+  it("lets a roster goalie fill a skater slot", () => {
+    expect(check(lineup({ skaters: [1, 2, 10], goalies: [11] }))).toEqual([])
   })
 
   it("lets any rostered Player fill the goalie slot, under the goalie cap", () => {
@@ -455,7 +455,7 @@ describe("points per game", () => {
       goalie: [],
     }
 
-    const average = pointsPerGame(stats, games, config)
+    const average = pointsPerGame("skater", stats, games, config)
 
     expect(average.get(1)).toBe(6.5)
     expect(average.get(2)).toBe(20)
@@ -463,27 +463,54 @@ describe("points per game", () => {
   })
 })
 
-describe("a skater slot holding a Player with goalie stats", () => {
+describe("a slot holding a Player with both kinds of stats", () => {
   // One save and four goals against: 1 - 12 points in the goalie weights, which is negative.
   const inGoal = goalie(1, "g1", { saves: 1, goalsAgainst: 4 })
+  const both = { skater: [skater(1, "g1", { goals: 2 })], goalie: [inGoal] }
 
-  it("adds both kinds of row, goals against included", () => {
-    const stats = { skater: [skater(1, "g1", { goals: 2 })], goalie: [inGoal] }
+  it("scores and lists skater stats only in a skater slot", () => {
+    const [selection] = score(lineup(), both).selections
+    const lines = selectionGameLines(1, "skater", both, [final("g1")], config)
 
-    const [selection] = score(lineup(), stats).selections
-    const lines = selectionGameLines(1, "skater", stats, [final("g1")], config)
-
-    expect(selection).toMatchObject({ outcome: "played", points: 9 })
-    expect(lines.reduce((total, line) => total + line.points, 0)).toBe(9)
-    expect(lines[0].stats.map((stat) => stat.label)).toEqual(["G", "A", "PPG", "SHG", "PIM", "SV", "GA", "W", "SO"])
+    expect(selection).toMatchObject({ outcome: "played", points: 20 })
+    expect(lines.map((line) => line.points)).toEqual([20])
+    expect(lines[0].stats.map((stat) => stat.label)).toEqual(["G", "A", "PPG", "SHG", "PIM"])
   })
 
-  it("counts a Player with only a goalie row as having played, using a skater use", () => {
+  it("lists goalie stats only in a goalie slot", () => {
+    const lines = selectionGameLines(1, "goalie", both, [final("g1")], config)
+
+    expect(lines.map((line) => line.points)).toEqual([-11])
+    expect(lines[0].stats.map((stat) => stat.label)).toEqual(["SV", "GA", "W", "SO"])
+  })
+
+  it("averages each position separately", () => {
+    expect(pointsPerGame("skater", both, [final("g1")], config).get(1)).toBe(20)
+    expect(pointsPerGame("goalie", both, [final("g1")], config).get(1)).toBe(-11)
+  })
+
+  it("leaves a game played only in the other position out of a slot's lines", () => {
+    const games = [final("g1"), final("g2")]
+    const stats = { skater: [skater(1, "g1", { goals: 1 })], goalie: [goalie(1, "g2", { saves: 5 })] }
+
+    expect(selectionGameLines(1, "skater", stats, games, config).map((line) => line.gameId)).toEqual(["g1"])
+    expect(selectionGameLines(1, "goalie", stats, games, config).map((line) => line.gameId)).toEqual(["g2"])
+  })
+
+  it("brings in the skater Backup for a starter who only played in goal", () => {
+    const week = score(lineup({ skaterBackups: [4] }), {
+      skater: [skater(2), skater(3), skater(4, "g1", { goals: 1 })],
+      goalie: [inGoal],
+    })
+
+    expect(week.selections.find((s) => s.playerId === 4)).toMatchObject({ outcome: "played", points: 10 })
+  })
+
+  it("counts a Player with only a goalie row as absent from a skater slot, using no use", () => {
     const week = score(lineup(), { skater: [], goalie: [inGoal] })
 
-    expect(week.selections[0]).toMatchObject({ playerId: 1, outcome: "played", points: -11 })
-    expect(countUses([week]).skater.get(1)).toBe(1)
-    expect(countUses([week]).goalie.get(1)).toBeUndefined()
+    expect(week.selections[0]).toMatchObject({ playerId: 1, outcome: "absent", points: 0 })
+    expect(countUses([week]).skater.get(1)).toBeUndefined()
   })
 })
 

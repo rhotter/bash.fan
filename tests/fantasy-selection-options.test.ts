@@ -84,28 +84,29 @@ describe("playersForSlot", () => {
     onBye: false,
     skaterUsesLeft: 2,
     goalieUsesLeft: 3,
-    pointsPerGame: 5,
+    goaliePointsPerGame: 5,
+    skaterPointsPerGame: 2,
     ...overrides,
   })
   const players = [rostered(1, false), rostered(2, false), rostered(7, true), rostered(8, true)]
   const base = { players, chosen: new Set<number>(), current: null, defaultGoalieIds: new Set([7]), everyGoalie: false }
   const ids = (list: SelectionOption[]) => list.map((p) => p.id)
 
-  it("offers skaters, not flagged goalies, for a skater slot with that slot's uses left", () => {
+  it("offers every Player, flagged goalies too, for a skater slot with that slot's uses left", () => {
     const offered = playersForSlot({ ...base, goalieSlot: false })
 
-    expect(ids(offered)).toEqual([1, 2])
-    expect(offered[0]).toMatchObject({ usesLeft: 2, pointsPerGame: 5 })
+    expect(ids(offered)).toEqual([1, 2, 7, 8])
+    expect(offered[0]).toMatchObject({ usesLeft: 2, pointsPerGame: 2 })
   })
 
   it("offers only the default goalies for a goalie slot, or every Player when asked", () => {
     expect(ids(playersForSlot({ ...base, goalieSlot: true }))).toEqual([7])
     expect(ids(playersForSlot({ ...base, goalieSlot: true, everyGoalie: true }))).toEqual([1, 2, 7, 8])
-    expect(playersForSlot({ ...base, goalieSlot: true })[0].usesLeft).toBe(3)
+    expect(playersForSlot({ ...base, goalieSlot: true })[0]).toMatchObject({ usesLeft: 3, pointsPerGame: 5 })
   })
 
   it("leaves out Players chosen in other slots but keeps the slot's own Player", () => {
-    const offered = playersForSlot({ ...base, goalieSlot: false, chosen: new Set([1, 2]), current: 1 })
+    const offered = playersForSlot({ ...base, goalieSlot: false, chosen: new Set([1, 2, 7, 8]), current: 1 })
 
     expect(ids(offered)).toEqual([1])
   })

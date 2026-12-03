@@ -37,14 +37,14 @@ Bragging rights only: no fees or prizes.
 - A Player can appear only once in a Lineup.
 - Only Players rostered in the season can be selected.
 - A Player on a Bye can't be selected, including as a Backup, and the server rejects them. A traded Player is on a Bye only if none of their teams play that Week. If a Week has no games, nobody is on a Bye.
-- Any rostered Player can fill a goalie slot, under the goalie cap. The default goalies offered are Players who have played goal this season, or the whole pool until someone has. Skater slots exclude Players with the roster's goalie flag.
+- Any rostered Player can fill a goalie slot, under the goalie cap. The default goalies offered are Players who have played goal this season, or the whole pool until someone has. Any rostered Player can fill a skater slot, including one with the roster's goalie flag.
 - **Usage Cap**: per Player, per Manager, per season, with separate caps and separate counts for skater and goalie slots. A Player can be used up to the skater cap in skater slots and up to the goalie cap in goalie slots. Values are still being tested; see Cap experiments.
   - A Player at the cap can't be selected, including as a Backup.
   - The cap is checked on save and never voids a saved Lineup, even if a later correction changes a count.
   - A starter in a Week still waiting on a boxscore holds a use at save time, handed back if they turn out absent. This includes later Weeks picked ahead, so planned starters can't go past the cap. Backups hold none.
   - The form shows remaining uses per Player.
 - A Selection follows the Player. Every counting game they play in that Week scores, including after a trade, except games they play as a Sub, which score nothing.
-- A Player has played if they have a non-Sub stats row for a game in that Week. Zero-stat attendance counts as played. A Player whose only game was as a Sub counts as absent.
+- A Player has played in a slot if they have a non-Sub stats row of that slot's kind (skater or goalie) for a game in that Week. Zero-stat attendance counts as played. A Player whose only game was as a Sub counts as absent.
 - Absent starters score 0 and cost no use.
 - Each Backup covers one absent starter of its own kind. If two skaters are absent, only one is covered. Which one doesn't matter, as the points are the same.
 - A Backup who isn't needed scores nothing and costs no use.
@@ -60,7 +60,12 @@ Scoring weights:
 | SHG | 3 | Shutout | 10 |
 | PIM (per minute) | 2 | | |
 
-A Player in a goalie slot scores goalie stats only. If they only skated that Week, they count as absent: 0 points, no use, and the goalie Backup can cover them. In a skater slot, points come from everything the Player did.
+Each slot counts its own position's stats only: a goalie slot scores goalie stats, a skater slot skater stats. A Player who only played the other position that Week counts as absent: 0 points, no use, and that slot's Backup can cover them. The points per game and game lines shown for a slot follow the same rule.
+
+"Played as a skater" means having a skater stats row, which doesn't always match where the Player stood:
+
+- In a scorekept game, a goalie gets a skater row only if they have a goal, assist or penalty. One who only played in goal and took a penalty counts in a skater slot. One who also skated but recorded none of those counts as absent from it.
+- The Sportability sync removes the skater row of anyone it lists as a goalie, so a Player who did both has no skater stats for that game.
 
 Standings rank by total points, Weekly and season. Ties share a rank. There's no carry-over: a missed Week scores 0. Managers can join in any Week.
 

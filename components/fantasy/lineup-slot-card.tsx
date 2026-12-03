@@ -32,6 +32,7 @@ export function LineupSlotCard({
   player,
   missing,
   usesLeft,
+  pointsPerGame,
   overview,
   onClick,
 }: {
@@ -46,6 +47,8 @@ export function LineupSlotCard({
   missing?: boolean
   /** Uses left for this kind of slot, or null when the Usage Cap doesn't apply. */
   usesLeft: number | null
+  /** The Player's average for this kind of slot. */
+  pointsPerGame: number
   overview: WeekOverview
   onClick: () => void
 }) {
@@ -83,7 +86,7 @@ export function LineupSlotCard({
               ))}
             </span>
             <span className="flex flex-wrap justify-between gap-x-2 border-t border-border pt-1.5 text-xs text-muted-foreground">
-              <span><span className="font-semibold tabular-nums text-foreground">{player.pointsPerGame.toFixed(1)}</span> pts/g</span>
+              <span><span className="font-semibold tabular-nums text-foreground">{pointsPerGame.toFixed(1)}</span> pts/g</span>
               {usesLeft !== null && <span>{usesLabel(usesLeft)}</span>}
             </span>
           </>

@@ -23,7 +23,7 @@ function statTotals({ games }: PublicSelection) {
   return totals
 }
 
-/** A line under the name, for a Backup who came in or a starter without stats. */
+/** A line under the name, for a Backup who came in or a starter with no stats for the slot. */
 function selectionNote({ outcome, isBackup }: PublicSelection) {
   if (outcome === "absent") return "Absent"
   if (outcome === "pending") return "Not scored yet"
