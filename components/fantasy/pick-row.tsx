@@ -106,7 +106,7 @@ function WinOddsBar({
         >
           {odds.away}% win
         </span>
-        <div aria-hidden className="flex h-1.5 flex-1 overflow-hidden rounded-full bg-card gap-0.5">
+        <div aria-hidden className="flex h-1.5 flex-1 overflow-hidden rounded-full bg-card gap-0.5 ring-1 ring-inset ring-border/50">
           <div
             className="h-full basis-0 rounded-l-full"
             style={{ flexGrow: odds.away, backgroundColor: getTeamLogoColor(away.slug) }}

@@ -434,18 +434,22 @@ export async function loadAdminPicks(manager: ManagerIdentity, weekId?: string, 
 }
 
 /** Everything a Manager's pages are built from, or null if their season isn't set up. */
-async function readManagerContext(manager: ManagerIdentity) {
+async function readManagerContext(manager: ManagerIdentity, { includeOddsBaseline = true } = {}) {
   const [season, predictions] = await Promise.all([
     getFantasySeason(manager.seasonId, manager.contest),
     readManagerPredictions(manager.id),
   ])
   if (!season) return null
-  return { season, state: await readSeasonState(manager, season.config.gameTypes), predictions }
+  return {
+    season,
+    state: await readSeasonState(manager, season.config.gameTypes, { includeOddsBaseline }),
+    predictions,
+  }
 }
 
 /** A Manager's public page: Team Name and locked Weeks only, never the open Week. */
 export async function loadPublicManager(manager: ManagerIdentity, now = new Date()) {
-  const context = await readManagerContext(manager)
+  const context = await readManagerContext(manager, { includeOddsBaseline: false })
   if (!context) return null
   const { season, state, predictions } = context
   return {

@@ -58,7 +58,7 @@ function readSeasonRosters(seasonId: string) {
     .orderBy(teams.name)
 }
 
-async function readStandingsInput(season: FantasySeason, now: Date) {
+async function readStandingsInput(season: FantasySeason, now: Date, { includeOddsBaseline = true } = {}) {
   const { seasonId, contest, config, launchedAt } = season
   const [managers, lineups, games, rosters, predictions, seasonType, regularGames] = await Promise.all([
     listPublicManagers(seasonId, contest),
@@ -66,8 +66,8 @@ async function readStandingsInput(season: FantasySeason, now: Date) {
     readSeasonGames(seasonId, config.gameTypes),
     readSeasonRosters(seasonId),
     readSeasonPredictions(seasonId, contest),
-    readSeasonType(seasonId),
-    config.gameTypes.includes("regular")
+    includeOddsBaseline ? readSeasonType(seasonId) : Promise.resolve(undefined),
+    !includeOddsBaseline || config.gameTypes.includes("regular")
       ? Promise.resolve<SeasonGame[] | null>(null)
       : readSeasonGames(seasonId, ["regular"]),
   ])
@@ -144,7 +144,7 @@ export async function fetchFantasyStandings(contest?: string) {
 /** Admin-only: every Manager's locked Weeks, plus uses held against the cap. */
 export async function fetchFantasyOverview(season: FantasySeason) {
   const now = new Date()
-  const input = await readStandingsInput(season, now)
+  const input = await readStandingsInput(season, now, { includeOddsBaseline: false })
   const { weeks, season: table } = buildStandings(input)
   const [nextPick] = pickableWeeks(input.games, season.launchedAt, season.config, now)
   const playerNames = input.playerNames

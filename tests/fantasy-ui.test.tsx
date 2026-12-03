@@ -1176,18 +1176,26 @@ describe("CloseTime", () => {
   const lockAt = "2026-11-07T16:00:00.000Z"
 
   it.each([
-    ["2026-11-05T13:00:00.000Z", "2d 3h left"],
-    ["2026-11-07T12:48:00.000Z", "3h 12m left"],
-    ["2026-11-07T15:48:00.000Z", "12m left"],
-    ["2026-11-07T15:59:30.000Z", "Less than a minute left"],
+    ["2026-11-05T13:00:00.000Z", "Closes Sat 8am·2d 3h"],
+    ["2026-11-07T12:48:00.000Z", "Closes Sat 8am·3h 12m"],
+    ["2026-11-07T15:48:00.000Z", "Closes Sat 8am·12m"],
+    ["2026-11-07T15:59:30.000Z", "Closes Sat 8am·<1m"],
     ["2026-11-07T16:00:00.000Z", "Closed"],
-  ])("counts down from %s", async (now, left) => {
+  ])("counts down from %s", async (now, expected) => {
     vi.useFakeTimers({ now: new Date(now) })
     await render(<CloseTime lockAt={lockAt} timeZone="America/Los_Angeles" />)
 
-    expect(container.textContent).toContain("Saturday, Nov 7, 8:00 AM PST")
-    expect(container.textContent).toContain(left)
+    const line = container.querySelector("p")
+    expect(line?.getAttribute("title")).toBe("Picks close Saturday, Nov 7, 8:00 AM PST")
+    expect(container.textContent).toContain(expected)
     expect(container.textContent).not.toMatch(/lock/i)
+  })
+
+  it("keeps minutes in the compact close time when not on the hour", async () => {
+    vi.useFakeTimers({ now: new Date("2026-11-07T14:00:00.000Z") })
+    await render(<CloseTime lockAt="2026-11-07T16:30:00.000Z" timeZone="America/Los_Angeles" />)
+
+    expect(container.textContent).toContain("Closes Sat 8:30am·2h 30m")
   })
 })
 
