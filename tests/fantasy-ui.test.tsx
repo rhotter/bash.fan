@@ -607,6 +607,61 @@ describe("SelectionSheet", () => {
 
     expect(onSelect).toHaveBeenCalledWith(1)
   })
+
+  it("lets a Manager collapse and expand individual teams", async () => {
+    await render(
+      <SelectionSheet open onOpenChange={() => {}} title="Skater 1" overview={overview} players={options()} onSelect={() => {}} />
+    )
+
+    const teamToggle = (name: string) =>
+      [...body().querySelectorAll<HTMLButtonElement>("h4 button")].find((b) => b.textContent?.includes(name))!
+
+    expect(teamToggle("Seals").getAttribute("aria-expanded")).toBe("true")
+    expect(body().textContent).toContain("Ada Lovelace")
+
+    await act(async () => teamToggle("Seals").click())
+    expect(teamToggle("Seals").getAttribute("aria-expanded")).toBe("false")
+    expect(body().textContent).not.toContain("Ada Lovelace")
+    expect(body().textContent).toContain("Bo Jackson")
+
+    await act(async () => teamToggle("Seals").click())
+    expect(teamToggle("Seals").getAttribute("aria-expanded")).toBe("true")
+    expect(body().textContent).toContain("Ada Lovelace")
+  })
+
+  it("supports Collapse all / Expand all and auto-expands collapsed teams while searching", async () => {
+    await render(
+      <SelectionSheet open onOpenChange={() => {}} title="Skater 1" overview={overview} players={options()} onSelect={() => {}} />
+    )
+
+    const toggleAll = () =>
+      [...body().querySelectorAll("button")].find(
+        (b) => b.textContent === "Collapse all" || b.textContent === "Expand all"
+      )!
+
+    expect(toggleAll().textContent).toBe("Collapse all")
+    expect(toggleAll().getAttribute("aria-expanded")).toBe("true")
+
+    await act(async () => toggleAll().click())
+    expect(toggleAll().textContent).toBe("Expand all")
+    expect(toggleAll().getAttribute("aria-expanded")).toBe("false")
+    expect(body().textContent).not.toContain("Ada Lovelace")
+    expect(body().textContent).not.toContain("Bo Jackson")
+
+    // Searching reveals matching Players even inside collapsed teams.
+    const search = body().querySelector<HTMLInputElement>('input[type="search"]')!
+    await type(search, "love")
+    expect(body().textContent).toContain("Ada Lovelace")
+    expect(body().textContent).not.toContain("Bo Jackson")
+
+    // Clearing the search restores the collapsed state, and Expand all opens everything again.
+    await type(search, "")
+    expect(body().textContent).not.toContain("Ada Lovelace")
+    await act(async () => toggleAll().click())
+    expect(toggleAll().textContent).toBe("Collapse all")
+    expect(body().textContent).toContain("Ada Lovelace")
+    expect(body().textContent).toContain("Bo Jackson")
+  })
 })
 
 function formFixture(): LineupForm {

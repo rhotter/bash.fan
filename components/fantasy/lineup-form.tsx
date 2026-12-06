@@ -1,9 +1,11 @@
 "use client"
 
+import { ChevronRight } from "lucide-react"
 import { useEffect, useState, type FormEvent } from "react"
 import { HowToSheet } from "@/components/fantasy/how-to-sheet"
 import { LineupSlotCard } from "@/components/fantasy/lineup-slot-card"
 import { UnsavedBadge } from "@/components/fantasy/unsaved-badge"
+import { TeamLogo } from "@/components/team-logo"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
@@ -13,6 +15,7 @@ import { errorMessage, fetchApi, readApiJson } from "@/lib/api-errors"
 import type { WeekForm } from "@/lib/fantasy/lineups"
 import { saveRequest, type SaveTarget } from "@/components/fantasy/save-target"
 import { buildSelectionGroups, playersForSlot, usesLabel, type SelectionOption } from "@/lib/fantasy/selection-options"
+import { cn } from "@/lib/utils"
 import type { Lineup, LineupError } from "@/lib/fantasy/scoring"
 import type { WeekOverview } from "@/lib/fantasy/week"
 
@@ -39,7 +42,25 @@ export function SelectionSheet({
   allowAtCap?: boolean
 }) {
   const [query, setQuery] = useState("")
+  const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set())
   const groups = buildSelectionGroups(overview, players, query)
+  const isSearching = query.trim().length > 0
+  const teamKey = (gameId: string, slug: string) => `${gameId}:${slug}`
+  const allTeamKeys = groups.flatMap((group) => group.teams.map((team) => teamKey(group.gameId, team.slug)))
+  const allExpanded = allTeamKeys.every((key) => !collapsed.has(key))
+
+  function toggleTeam(key: string) {
+    setCollapsed((prev) => {
+      const next = new Set(prev)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
+      return next
+    })
+  }
+
+  function toggleAll() {
+    setCollapsed(allExpanded ? new Set(allTeamKeys) : new Set())
+  }
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
@@ -49,9 +70,9 @@ export function SelectionSheet({
       >
         <SheetHeader className="pb-0">
           <SheetTitle>{title}</SheetTitle>
-          <SheetDescription>Grouped by this Week&apos;s games.</SheetDescription>
+          <SheetDescription>Grouped by this Week&apos;s games. Tap a team to collapse or expand.</SheetDescription>
         </SheetHeader>
-        <div className="px-4">
+        <div className="flex items-center gap-2 px-4">
           <Input
             type="search"
             aria-label="Search Players"
@@ -59,35 +80,74 @@ export function SelectionSheet({
             value={query}
             onChange={(event) => setQuery(event.target.value)}
           />
+          {!isSearching && allTeamKeys.length > 1 && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              aria-expanded={allExpanded}
+              onClick={toggleAll}
+              className="shrink-0 px-2 text-xs text-muted-foreground"
+            >
+              {allExpanded ? "Collapse all" : "Expand all"}
+            </Button>
+          )}
         </div>
-        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 pb-6">
+        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-4 pb-6">
           {groups.length === 0 && <p className="text-sm text-muted-foreground">No Players match.</p>}
           {groups.map((group) => (
             <section key={group.gameId} className="space-y-2">
               <h3 className="text-xs font-semibold text-muted-foreground">{group.label}</h3>
-              {group.teams.map((team) => (
-                <div key={team.slug}>
-                  <h4 className="mb-1 text-sm font-semibold">{team.name}</h4>
-                  <ul className="divide-y divide-border rounded-md border border-border">
-                    {team.players.map((player) => (
-                      <li key={player.id}>
-                        <button
-                          type="button"
-                          disabled={player.disabled && !allowAtCap}
-                          onClick={() => onSelect(player.id)}
-                          className="flex w-full items-center gap-3 p-2.5 text-left text-sm disabled:cursor-not-allowed disabled:opacity-50 enabled:hover:bg-secondary"
-                        >
-                          <span className="min-w-0 flex-1 truncate font-medium">{player.name}</span>
-                          <span className="shrink-0 text-xs text-muted-foreground">
-                            {player.usesLeft !== null && <>{usesLabel(player.usesLeft)} · </>}
-                            {player.pointsPerGame.toFixed(1)} pts/g
-                          </span>
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              ))}
+              {group.teams.map((team) => {
+                const key = teamKey(group.gameId, team.slug)
+                const expanded = isSearching || !collapsed.has(key)
+                return (
+                  <div key={team.slug} className="overflow-hidden rounded-md border border-border bg-card">
+                    <h4>
+                      <button
+                        type="button"
+                        aria-expanded={expanded}
+                        onClick={() => toggleTeam(key)}
+                        className="flex w-full items-center gap-2 bg-muted/40 px-2.5 py-2 text-left text-sm font-semibold text-foreground transition-colors hover:bg-muted/70"
+                      >
+                        <ChevronRight
+                          aria-hidden
+                          className={cn(
+                            "size-4 shrink-0 text-muted-foreground transition-transform duration-150",
+                            expanded && "rotate-90"
+                          )}
+                        />
+                        <TeamLogo slug={team.slug} name={team.name} size={18} />
+                        <span className="min-w-0 flex-1 truncate">{team.name}</span>
+                        <span className="shrink-0 text-xs font-normal text-muted-foreground tabular-nums">
+                          {team.players.length}
+                          <span className="sr-only"> {team.players.length === 1 ? "Player" : "Players"}</span>
+                        </span>
+                      </button>
+                    </h4>
+                    {expanded && (
+                      <ul className="divide-y divide-border border-t border-border">
+                        {team.players.map((player) => (
+                          <li key={player.id}>
+                            <button
+                              type="button"
+                              disabled={player.disabled && !allowAtCap}
+                              onClick={() => onSelect(player.id)}
+                              className="flex w-full items-center gap-3 p-2.5 text-left text-sm disabled:cursor-not-allowed disabled:opacity-50 enabled:hover:bg-secondary"
+                            >
+                              <span className="min-w-0 flex-1 truncate font-medium">{player.name}</span>
+                              <span className="shrink-0 text-xs text-muted-foreground">
+                                {player.usesLeft !== null && <>{usesLabel(player.usesLeft)} · </>}
+                                {player.pointsPerGame.toFixed(1)} pts/g
+                              </span>
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                )
+              })}
             </section>
           ))}
         </div>
