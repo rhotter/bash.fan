@@ -18,7 +18,7 @@ vi.mock("next/navigation", () => ({
   useRouter: () => ({ prefetch: vi.fn() }),
 }))
 
-import FantasyHowToPage from "@/app/fantasy/how-to/page"
+import FantasyHowToPage, { generateMetadata as generateHowToMetadata } from "@/app/fantasy/how-to/page"
 import FantasyPickemHowToPage from "@/app/fantasy/pickem/how-to/page"
 import { FantasyHowToPageView, type FantasyHowToPageData } from "@/components/fantasy/how-to-page-view"
 import { DEFAULT_FANTASY_CONFIG } from "@/lib/fantasy/config"
@@ -91,6 +91,25 @@ describe("Fantasy & Pick'em standalone How-To routes", () => {
     expect(props.data.hasLiveContest).toBe(true)
     expect(props.data.registrationOpen).toBe(true)
     expect(props.data.config.weights.skater.goal).toBe(15)
+  })
+
+  it("supports ?game=pickem, dynamic metadata, and closed contests", async () => {
+    const { season } = await setupSeason({ isCurrent: true })
+    await saveFantasyConfig(
+      season.id,
+      "regular",
+      { ...DEFAULT_FANTASY_CONFIG, startsOn: "2026-10-01", endsOn: "2026-10-24" },
+      LAUNCH
+    )
+
+    const tree = await FantasyHowToPage({ searchParams: Promise.resolve({ game: "pickem" }) })
+    const props = propsOf(tree, FantasyHowToPageView) as { data: FantasyHowToPageData; initialGame: string }
+    expect(props.initialGame).toBe("pickem")
+    expect(props.data.hasLiveContest).toBe(true)
+    expect(props.data.registrationOpen).toBe(false)
+
+    expect((await generateHowToMetadata({ searchParams: Promise.resolve({ game: "pickem" }) })).title).toBe("How Pick'em Works")
+    expect((await generateHowToMetadata({ searchParams: Promise.resolve({}) })).title).toBe("How Fantasy Works")
   })
 
   it("returns 404 when an invalid or unknown contest key is explicitly requested", async () => {

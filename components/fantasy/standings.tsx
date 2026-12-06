@@ -310,7 +310,7 @@ function PickemTable({ expandable, children }: { expandable?: boolean; children:
 /** Links by id, because Team Names can be renamed. Sits above a row's expand button. */
 function ManagerLink({ managerId, teamName }: { managerId: number; teamName: string }) {
   return (
-    <IntentLink href={`/fantasy/manager/${managerId}`} className="relative font-semibold hover:underline">
+    <IntentLink href={`/fantasy/manager/${managerId}`} className="relative z-10 font-semibold hover:underline">
       {teamName}
     </IntentLink>
   )
@@ -337,7 +337,11 @@ function PickemWeekStandings({ week, overview }: { week: PickemWeek; overview: W
                 className="absolute inset-0 w-full cursor-pointer"
               />
               <PickemColumns rank={row.rank} name={<ManagerLink {...row} />} correct={row.correct} goalError={row.goalError} />
-              <ChevronDown aria-hidden className={cn("size-4 text-muted-foreground transition-transform", isOpen && "rotate-180")} />
+              {/* pointer-events-none: rotate-180 creates a stacking context above the row button, which would otherwise swallow collapse clicks. */}
+              <ChevronDown
+                aria-hidden
+                className={cn("pointer-events-none size-4 text-muted-foreground transition-transform", isOpen && "rotate-180")}
+              />
             </div>
             {isOpen && (
               <div className="pb-3 pt-1 sm:px-2">

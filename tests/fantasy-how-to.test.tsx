@@ -14,11 +14,14 @@ import {
   fantasyHowToHref,
   formatCloseClock,
   formatCloseSchedule,
+  formatGameTypesSummary,
   formatLineupSummary,
   formatPoints,
   formatUsageCapSummary,
   PICKEM_WORKED_EXAMPLE,
 } from "@/lib/fantasy/how-to"
+import { rankPickem, scorePickem, type PickemGame } from "@/lib/fantasy/pickem"
+import { scoreWeek } from "@/lib/fantasy/scoring"
 import type { LineupForm } from "@/lib/fantasy/lineups"
 import type { FantasyPageData } from "@/lib/fetch-fantasy"
 import type { WeekOverview } from "@/lib/fantasy/week"
@@ -83,9 +86,10 @@ const overview: WeekOverview = {
   byeTeams: [],
 }
 
-function makeManagerForm(config: FantasyConfig = DEFAULT_FANTASY_CONFIG): LineupForm {
+function makeManagerForm(config: FantasyConfig = DEFAULT_FANTASY_CONFIG, contest = "playoffs"): LineupForm {
   return {
     teamName: "Puck Norris",
+    contest,
     overview,
     week: { id: "2026-11-07", lockAt: "2026-11-07T16:00:00.000Z", timeZone: config.lock.timeZone },
     noGames: false,
@@ -138,6 +142,8 @@ describe("lib/fantasy/how-to helpers", () => {
     expect(formatPoints(0)).toBe("0")
     expect(formatCloseClock("08:00")).toBe("8:00 AM")
     expect(formatCloseClock("12:00")).toBe("12:00 PM")
+    expect(formatCloseClock("00:00")).toBe("12:00 AM")
+    expect(formatCloseClock("")).toBe("")
     expect(formatCloseSchedule(DEFAULT_FANTASY_CONFIG.lock)).toBe("Saturdays at 8:00 AM PT")
     expect(formatCloseSchedule(customConfig.lock)).toBe("Fridays at 11:30 AM PT")
     expect(formatLineupSummary(DEFAULT_FANTASY_CONFIG.lineup)).toBe(
@@ -145,43 +151,69 @@ describe("lib/fantasy/how-to helpers", () => {
     )
     expect(formatLineupSummary({ skaters: 3, goalies: 0, skaterBackups: 0, goalieBackups: 0 })).toBe("3 Skaters")
     expect(formatUsageCapSummary(DEFAULT_FANTASY_CONFIG)).toBe("3 skater uses, 4 goalie uses")
+    expect(formatUsageCapSummary({ ...DEFAULT_FANTASY_CONFIG, usageCap: { skater: 1, goalie: 1 } })).toBe(
+      "1 skater use, 1 goalie use"
+    )
     expect(formatUsageCapSummary(customConfig)).toBe("2 skater uses, no goalie cap")
+    expect(formatGameTypesSummary(["regular"])).toBe("Regular season")
+    expect(formatGameTypesSummary(["playoff", "championship"])).toBe("Playoff and Championship")
     expect(fantasyHowToHref({ game: "fantasy" })).toBe("/fantasy/how-to")
     expect(fantasyHowToHref({ game: "pickem", contest: "playoffs" })).toBe("/fantasy/pickem/how-to?contest=playoffs")
   })
 
-  it("computes worked skater & goalie examples directly from live weights", () => {
-    // Default skater: 2*10 + 1*2 (PPG) + 1*3 (A) + 2*2 (PIM) = 29
-    expect(buildSkaterWorkedExample(DEFAULT_FANTASY_CONFIG.weights.skater).total).toBe(29)
-    // Custom skater: 2*12 + 1*3 (PPG) + 1*4 (A) + 2*(-1) (PIM) = 29
-    expect(buildSkaterWorkedExample(customConfig.weights.skater).total).toBe(29)
-    // Default goalie: 22*1 + 1*(-3) + 1*5 = 24
-    expect(buildGoalieWorkedExample(DEFAULT_FANTASY_CONFIG.weights.goalie).total).toBe(24)
-    // Custom goalie: 22*0.5 + 1*(-4) + 1*6 = 13
-    expect(buildGoalieWorkedExample(customConfig.weights.goalie).total).toBe(13)
+  it("matches scoreWeek() directly for worked skater & goalie examples across default and custom weights", () => {
+    for (const cfg of [DEFAULT_FANTASY_CONFIG, customConfig]) {
+      const scored = scoreWeek(
+        { skaters: [1], goalies: [2], skaterBackups: [], goalieBackups: [] },
+        {
+          skater: [{ playerId: 1, gameId: "g1", goals: 2, assists: 1, ppg: 1, shg: 0, pim: 2, isSub: false }],
+          goalie: [{ playerId: 2, gameId: "g1", saves: 22, goalsAgainst: 1, shutouts: 0, result: "W", isSub: false }],
+        },
+        [{ id: "g1", status: "final", isForfeit: false, hasBoxscore: true }],
+        cfg
+      )
+      const skaterPts = scored.selections.find((s) => s.kind === "skater")!.points
+      const goaliePts = scored.selections.find((s) => s.kind === "goalie")!.points
+      expect(buildSkaterWorkedExample(cfg.weights.skater).total).toBe(skaterPts)
+      expect(buildGoalieWorkedExample(cfg.weights.goalie).total).toBe(goaliePts)
+    }
   })
 
-  it("keeps Pick'em worked example math exact and never uses the words lock or deadline in FAQ copy", () => {
-    let aCorrect = 0
-    let aError = 0
-    let bCorrect = 0
-    let bError = 0
-    for (const game of PICKEM_WORKED_EXAMPLE.games) {
-      if (game.managerA) {
-        const expectedError = Math.abs(game.managerA.away - game.actualAway) + Math.abs(game.managerA.home - game.actualHome)
-        expect(game.managerA.error).toBe(expectedError)
-        if (game.managerA.correct) aCorrect += 1
-        aError += game.managerA.error
-      }
-      if (game.managerB) {
-        const expectedError = Math.abs(game.managerB.away - game.actualAway) + Math.abs(game.managerB.home - game.actualHome)
-        expect(game.managerB.error).toBe(expectedError)
-        if (game.managerB.correct) bCorrect += 1
-        bError += game.managerB.error
-      }
-    }
-    expect({ correct: aCorrect, goalError: aError }).toEqual(PICKEM_WORKED_EXAMPLE.managerATotal)
-    expect({ correct: bCorrect, goalError: bError }).toEqual(PICKEM_WORKED_EXAMPLE.managerBTotal)
+  it("matches scorePickem() and rankPickem() for the worked example, adapts FAQ for 0-goalie/0-backup configs, and avoids lock/deadline copy", () => {
+    const games: PickemGame[] = PICKEM_WORKED_EXAMPLE.games.map((g, i) => ({
+      id: `g${i + 1}`,
+      status: "final",
+      isForfeit: false,
+      hasBoxscore: true,
+      awayScore: g.actualAway,
+      homeScore: g.actualHome,
+    }))
+    const predsA = PICKEM_WORKED_EXAMPLE.games.flatMap((g, i) =>
+      g.managerA ? [{ gameId: `g${i + 1}`, awayScore: g.managerA.away, homeScore: g.managerA.home }] : []
+    )
+    const predsB = PICKEM_WORKED_EXAMPLE.games.flatMap((g, i) =>
+      g.managerB ? [{ gameId: `g${i + 1}`, awayScore: g.managerB.away, homeScore: g.managerB.home }] : []
+    )
+    const resultA = scorePickem(games, predsA)
+    const resultB = scorePickem(games, predsB)
+    expect({ correct: resultA.correct, goalError: resultA.goalError }).toEqual(PICKEM_WORKED_EXAMPLE.managerATotal)
+    expect({ correct: resultB.correct, goalError: resultB.goalError }).toEqual(PICKEM_WORKED_EXAMPLE.managerBTotal)
+    const ranked = rankPickem([
+      { name: "B", ...resultB },
+      { name: "A", ...resultA },
+    ])
+    expect(ranked.map((r) => [r.name, r.rank])).toEqual([
+      ["A", 1],
+      ["B", 2],
+    ])
+
+    const skaterOnlyFaq = buildFantasyFaq({
+      ...DEFAULT_FANTASY_CONFIG,
+      lineup: { skaters: 3, goalies: 0, skaterBackups: 0, goalieBackups: 0 },
+      usageCap: { skater: null, goalie: null },
+    })
+    expect(skaterOnlyFaq.find((item) => item.id === "backup-activation")).toBeUndefined()
+    expect(skaterOnlyFaq.map((i) => i.answer).join(" ")).not.toContain("Goalie Backup")
 
     const faqText = buildFantasyFaq(DEFAULT_FANTASY_CONFIG)
       .map((item) => `${item.question} ${item.answer}`)
@@ -212,8 +244,9 @@ describe("HowToSheet overlay", () => {
     expect(sheet.querySelector('a[href="/fantasy/pickem/how-to?contest=playoffs"]')).toBeTruthy()
     expect(sheet.textContent).not.toMatch(/\block\b|\bdeadline\b/i)
 
-    // Switch to FAQ tab and verify native <details> accessibility rules (no headings in <summary>, non-exclusive)
+    // Switch to FAQ tab and verify native <details> accessibility rules (h3 under SheetTitle h2, no headings in <summary>, non-exclusive)
     await clickRadixTab("FAQ", sheet)
+    expect(sheet.querySelector("h3")?.textContent).toBe("Frequently asked questions")
     const details = [...sheet.querySelectorAll("details")]
     expect(details.length).toBeGreaterThan(5)
     for (const item of details) {
@@ -291,10 +324,13 @@ describe("In-context overlays on existing Fantasy views", () => {
     const sheet = document.body.querySelector('[data-slot="sheet-content"]')!
     expect(sheet).toBeTruthy()
     expect(sheet.textContent).toContain("Goal error tiebreaker formula")
-    // Full guide link opens in a new tab so unsaved changes aren't navigated away from
-    const fullGuideLink = sheet.querySelector<HTMLAnchorElement>('a[href="/fantasy/pickem/how-to"]')
+    // Full guide and Playoff Odds links both open in a new tab (with contest preserved) so unsaved changes aren't navigated away from
+    const fullGuideLink = sheet.querySelector<HTMLAnchorElement>('a[href="/fantasy/pickem/how-to?contest=playoffs"]')
     expect(fullGuideLink?.getAttribute("target")).toBe("_blank")
     expect(fullGuideLink?.getAttribute("rel")).toContain("noopener")
+    const oddsLink = sheet.querySelector<HTMLAnchorElement>('a[href="/playoff-odds"]')
+    expect(oddsLink?.getAttribute("target")).toBe("_blank")
+    expect(oddsLink?.getAttribute("rel")).toContain("noopener")
 
     // Unsaved score is still intact and window.confirm was never called
     expect(inputs[0].value).toBe("4")

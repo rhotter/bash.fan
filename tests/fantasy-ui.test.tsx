@@ -375,9 +375,24 @@ describe("FantasyStandingsView", () => {
     await openRow()
     expect(expander().getAttribute("aria-expanded")).toBe("true")
     expect(player()).not.toBeNull()
+    const fantasyChevron = expander().parentElement?.querySelector("svg")
+    expect(fantasyChevron?.getAttribute("class")).toContain("pointer-events-none")
 
     await openRow()
     expect(player()).toBeNull()
+  })
+
+  it("keeps the Pick'em row chevron non-interactive so clicking it collapses an expanded row", async () => {
+    await render(<FantasyStandingsView initialRange="weekly" data={pageData} view={{ tab: "pickem", weekId: "2026-11-07" }} />)
+    const pickemExpander = () => container.querySelector<HTMLButtonElement>('[aria-label="Predictions for Oracle"]')!
+
+    await act(async () => pickemExpander().click())
+    expect(pickemExpander().getAttribute("aria-expanded")).toBe("true")
+    const pickemChevron = pickemExpander().parentElement?.querySelector("svg")
+    expect(pickemChevron?.getAttribute("class")).toContain("pointer-events-none")
+
+    await act(async () => pickemExpander().click())
+    expect(pickemExpander().getAttribute("aria-expanded")).toBe("false")
   })
 
   it("opens a season row on the Manager's latest Week with a Lineup, with Weeks they missed disabled", async () => {
@@ -648,13 +663,18 @@ describe("SelectionSheet", () => {
     expect(body().textContent).not.toContain("Ada Lovelace")
     expect(body().textContent).not.toContain("Bo Jackson")
 
-    // Searching reveals matching Players even inside collapsed teams.
+    // Searching reveals matching Players even inside collapsed teams, and team headers stay disabled while searching.
     const search = body().querySelector<HTMLInputElement>('input[type="search"]')!
     await type(search, "love")
     expect(body().textContent).toContain("Ada Lovelace")
     expect(body().textContent).not.toContain("Bo Jackson")
+    const sealsHeaderDuringSearch = [...body().querySelectorAll<HTMLButtonElement>("h4 button")].find((b) =>
+      b.textContent?.includes("Seals")
+    )!
+    expect(sealsHeaderDuringSearch.disabled).toBe(true)
+    await act(async () => sealsHeaderDuringSearch.click())
 
-    // Clearing the search restores the collapsed state, and Expand all opens everything again.
+    // Clearing the search restores the pre-search collapsed state, and Expand all opens everything again.
     await type(search, "")
     expect(body().textContent).not.toContain("Ada Lovelace")
     await act(async () => toggleAll().click())
@@ -667,6 +687,7 @@ describe("SelectionSheet", () => {
 function formFixture(): LineupForm {
   return {
     teamName: "Puck Norris",
+    contest: "regular",
     overview,
     week: { id: "2026-11-07", lockAt: "2026-11-07T16:00:00.000Z", timeZone: "America/Los_Angeles" },
     noGames: false,
@@ -751,6 +772,7 @@ describe("LineupFormPanel", () => {
 
     expect(button("Save Lineup").parentElement?.textContent).toContain("Unsaved changes")
     expect(container.textContent).not.toContain("Your saved Lineup is shown")
+    expect(container.textContent).toContain("Scoring & Backup rules")
   })
 
   it("fills a slot from the sheet, listing a Player with no uses left as disabled", async () => {
@@ -762,6 +784,63 @@ describe("LineupFormPanel", () => {
 
     expect(container.textContent).toContain("Cy Clark")
     expect(document.body.textContent).not.toContain("Seals vs Yetis")
+  })
+
+  it("shows quick Skater and Goalie scoring reminders via ? tooltips next to each section title and hides Goalie when goalies === 0", async () => {
+    const customForm = {
+      ...formFixture(),
+      config: {
+        ...formFixture().config,
+        weights: {
+          skater: { goal: 12, assist: 4, ppg: 2, shg: 3, pim: 2 },
+          goalie: { save: 1, goalAgainst: -4, win: 6, shutout: 10 },
+        },
+      },
+    }
+    await render(<LineupFormPanel form={customForm} token="t" />)
+
+    const skaterTip = container.querySelector<HTMLButtonElement>('button[aria-label="How skater scoring works"]')!
+    const goalieTip = container.querySelector<HTMLButtonElement>('button[aria-label="How goalie scoring works"]')!
+    expect(skaterTip).toBeTruthy()
+    expect(goalieTip).toBeTruthy()
+    // Tooltips sit outside <legend> so fieldset accessible names remain cleanly "Skaters" / "Goalie".
+    expect(skaterTip.closest("legend")).toBeNull()
+    expect(goalieTip.closest("legend")).toBeNull()
+
+    await act(async () => skaterTip.click())
+    const skaterContent = document.body.querySelector('[data-slot="tooltip-content"]')!
+    expect(skaterContent.textContent).toContain("Skater scoring")
+    expect(skaterContent.textContent).toContain("+12")
+    expect(skaterContent.textContent).toContain("+4")
+    expect(skaterContent.textContent).toContain("Skater slots count skater stats only.")
+
+    // Clicking the trigger a second time closes the tooltip.
+    await act(async () => skaterTip.click())
+    expect(document.body.querySelector('[data-slot="tooltip-content"]')).toBeNull()
+
+    await act(async () => goalieTip.click())
+    const goalieContent = [...document.body.querySelectorAll('[data-slot="tooltip-content"]')].find((el) =>
+      el.textContent?.includes("Goalie scoring")
+    )!
+    expect(goalieContent.textContent).toContain("-4")
+    expect(goalieContent.textContent).toContain("+6")
+    expect(goalieContent.textContent).toContain("Goalie slots count goalie stats only.")
+    expect(container.textContent).not.toContain("Unsaved changes")
+
+    // A skater-only contest hides the Goalie section and tooltip completely.
+    const skaterOnlySlots = { skaters: 2, goalies: 0, skaterBackups: 1, goalieBackups: 0 }
+    await render(
+      <LineupFormPanel
+        form={{
+          ...customForm,
+          slots: skaterOnlySlots,
+          config: { ...customForm.config, lineup: skaterOnlySlots },
+        }}
+        token="t"
+      />
+    )
+    expect(container.querySelector('button[aria-label="How goalie scoring works"]')).toBeNull()
+    expect(container.textContent).not.toContain("Show every rostered Player in goalie slots")
   })
 })
 

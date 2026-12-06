@@ -91,6 +91,7 @@ export function PredictionsFormPanel({
   saved,
   week,
   config,
+  contest,
   onDirtyChange,
   onLeave,
   ...target
@@ -99,6 +100,7 @@ export function PredictionsFormPanel({
   saved: Prediction[]
   week: { id: string }
   config?: FantasyConfig
+  contest?: string
   /** Told whether there's something unsaved. Leaving the form counts as nothing unsaved. */
   onDirtyChange?: (dirty: boolean) => void
   /** Optional click guard when a link inside the form would navigate away. */
@@ -177,6 +179,7 @@ export function PredictionsFormPanel({
             {!isAdmin && (
               <HowToSheet
                 config={config}
+                contest={contest}
                 defaultSection="pickem"
                 triggerLabel="See tiebreaker example"
                 triggerVariant="link"

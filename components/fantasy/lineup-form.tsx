@@ -1,7 +1,7 @@
 "use client"
 
-import { ChevronRight } from "lucide-react"
-import { useEffect, useState, type FormEvent } from "react"
+import { ChevronRight, CircleHelp } from "lucide-react"
+import { useEffect, useRef, useState, type FormEvent } from "react"
 import { HowToSheet } from "@/components/fantasy/how-to-sheet"
 import { LineupSlotCard } from "@/components/fantasy/lineup-slot-card"
 import { UnsavedBadge } from "@/components/fantasy/unsaved-badge"
@@ -11,7 +11,10 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { errorMessage, fetchApi, readApiJson } from "@/lib/api-errors"
+import type { FantasyConfig } from "@/lib/fantasy/config"
+import { formatPoints } from "@/lib/fantasy/how-to"
 import type { WeekForm } from "@/lib/fantasy/lineups"
 import { saveRequest, type SaveTarget } from "@/components/fantasy/save-target"
 import { buildSelectionGroups, playersForSlot, usesLabel, type SelectionOption } from "@/lib/fantasy/selection-options"
@@ -62,8 +65,16 @@ export function SelectionSheet({
     setCollapsed(allExpanded ? new Set(allTeamKeys) : new Set())
   }
 
+  function handleOpenChange(nextOpen: boolean) {
+    if (!nextOpen) {
+      setQuery("")
+      setCollapsed(new Set())
+    }
+    onOpenChange(nextOpen)
+  }
+
   return (
-    <Sheet open={open} onOpenChange={onOpenChange}>
+    <Sheet open={open} onOpenChange={handleOpenChange}>
       <SheetContent
         side="bottom"
         className="max-h-[85dvh] md:inset-y-0 md:left-auto md:right-0 md:top-0 md:h-full md:max-h-none md:w-[28rem] md:border-l md:border-t-0"
@@ -102,21 +113,24 @@ export function SelectionSheet({
                 const key = teamKey(group.gameId, team.slug)
                 const expanded = isSearching || !collapsed.has(key)
                 return (
-                  <div key={team.slug} className="overflow-hidden rounded-md border border-border bg-card">
+                  <div key={key} className="overflow-hidden rounded-md border border-border bg-card">
                     <h4>
                       <button
                         type="button"
+                        disabled={isSearching}
                         aria-expanded={expanded}
                         onClick={() => toggleTeam(key)}
-                        className="flex w-full items-center gap-2 bg-muted/40 px-2.5 py-2 text-left text-sm font-semibold text-foreground transition-colors hover:bg-muted/70"
+                        className="flex w-full items-center gap-2 bg-muted/40 px-2.5 py-2 text-left text-sm font-semibold text-foreground transition-colors enabled:hover:bg-muted/70 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring disabled:cursor-default"
                       >
-                        <ChevronRight
-                          aria-hidden
-                          className={cn(
-                            "size-4 shrink-0 text-muted-foreground transition-transform duration-150",
-                            expanded && "rotate-90"
-                          )}
-                        />
+                        {!isSearching && (
+                          <ChevronRight
+                            aria-hidden
+                            className={cn(
+                              "size-4 shrink-0 text-muted-foreground transition-transform duration-150",
+                              expanded && "rotate-90"
+                            )}
+                          />
+                        )}
                         <TeamLogo slug={team.slug} name={team.name} size={18} />
                         <span className="min-w-0 flex-1 truncate">{team.name}</span>
                         <span className="shrink-0 text-xs font-normal text-muted-foreground tabular-nums">
@@ -133,7 +147,7 @@ export function SelectionSheet({
                               type="button"
                               disabled={player.disabled && !allowAtCap}
                               onClick={() => onSelect(player.id)}
-                              className="flex w-full items-center gap-3 p-2.5 text-left text-sm disabled:cursor-not-allowed disabled:opacity-50 enabled:hover:bg-secondary"
+                              className="flex w-full items-center gap-3 p-2.5 text-left text-sm focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-50 enabled:hover:bg-secondary"
                             >
                               <span className="min-w-0 flex-1 truncate font-medium">{player.name}</span>
                               <span className="shrink-0 text-xs text-muted-foreground">
@@ -180,10 +194,97 @@ const isGoalieSlot = (group: SlotGroup) => group === "goalies" || group === "goa
 const isBackupSlot = (group: SlotGroup) => group === "skaterBackups" || group === "goalieBackups"
 
 /** Each kind of slot is shown together, so a Backup sits beside the starters it covers. */
-const SECTIONS: { title: string; groups: SlotGroup[] }[] = [
-  { title: "Skaters", groups: ["skaters", "skaterBackups"] },
-  { title: "Goalie", groups: ["goalies", "goalieBackups"] },
+const SECTIONS: { title: string; kind: "skater" | "goalie"; groups: SlotGroup[] }[] = [
+  { title: "Skaters", kind: "skater", groups: ["skaters", "skaterBackups"] },
+  { title: "Goalie", kind: "goalie", groups: ["goalies", "goalieBackups"] },
 ]
+
+/** Hover + mobile-tap quick scoring reminder beside the Skaters and Goalie section titles. */
+function ScoringTooltip({ kind, weights }: { kind: "skater" | "goalie"; weights: FantasyConfig["weights"] }) {
+  const [open, setOpen] = useState(false)
+  const triggerRef = useRef<HTMLButtonElement>(null)
+  const openOnPointerDown = useRef<boolean | null>(null)
+
+  const rows: { label: string; value: string }[] =
+    kind === "skater"
+      ? [
+          { label: "Goal (G)", value: formatPoints(weights.skater.goal) },
+          { label: "Assist (A)", value: formatPoints(weights.skater.assist) },
+          {
+            label: "Power-Play Goal (PPG)",
+            value: weights.skater.ppg > 0 ? `${formatPoints(weights.skater.ppg)} bonus` : formatPoints(weights.skater.ppg),
+          },
+          {
+            label: "Short-Handed Goal (SHG)",
+            value: weights.skater.shg > 0 ? `${formatPoints(weights.skater.shg)} bonus` : formatPoints(weights.skater.shg),
+          },
+          { label: "Penalty Minute (PIM)", value: formatPoints(weights.skater.pim) },
+        ]
+      : [
+          { label: "Save (SV)", value: formatPoints(weights.goalie.save) },
+          { label: "Goal Against (GA)", value: formatPoints(weights.goalie.goalAgainst) },
+          { label: "Win (W)", value: formatPoints(weights.goalie.win) },
+          { label: "Shutout (SO)", value: formatPoints(weights.goalie.shutout) },
+        ]
+
+  const heading = kind === "skater" ? "Skater scoring" : "Goalie scoring"
+  const buttonLabel = kind === "skater" ? "How skater scoring works" : "How goalie scoring works"
+  const note =
+    kind === "skater"
+      ? "Skater slots count skater stats only."
+      : "Goalie slots count goalie stats only."
+
+  return (
+    <Tooltip open={open} onOpenChange={setOpen}>
+      <TooltipTrigger asChild>
+        <button
+          ref={triggerRef}
+          type="button"
+          aria-label={buttonLabel}
+          onPointerDown={(event) => {
+            openOnPointerDown.current = open
+            if (open) event.preventDefault()
+          }}
+          onPointerCancel={() => {
+            openOnPointerDown.current = null
+          }}
+          onClick={(event) => {
+            event.preventDefault()
+            event.stopPropagation()
+            const wasOpen = event.detail > 0 ? openOnPointerDown.current : null
+            openOnPointerDown.current = null
+            setOpen((previous) => !(wasOpen ?? previous))
+          }}
+          className="-my-1 inline-flex size-7 items-center justify-center rounded-full text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring cursor-help touch-manipulation"
+        >
+          <CircleHelp aria-hidden className="size-3.5" />
+        </button>
+      </TooltipTrigger>
+      <TooltipContent
+        side="top"
+        align="start"
+        sideOffset={6}
+        collisionPadding={8}
+        className="w-56 max-w-[calc(100vw-1rem)] space-y-1.5 p-2.5 text-left"
+        onClick={(event) => event.stopPropagation()}
+        onPointerDownOutside={(event) => {
+          if (triggerRef.current?.contains(event.target as Node)) event.preventDefault()
+        }}
+      >
+        <p className="text-xs font-semibold">{heading}</p>
+        <dl className="grid grid-cols-[1fr_auto] gap-x-3 gap-y-0.5 text-[11px] tabular-nums">
+          {rows.map(({ label, value }) => (
+            <div key={label} className="contents">
+              <dt className="opacity-85">{label}</dt>
+              <dd className="text-right font-semibold">{value}</dd>
+            </div>
+          ))}
+        </dl>
+        <p className="border-t border-background/20 pt-1 text-[11px] opacity-80">{note}</p>
+      </TooltipContent>
+    </Tooltip>
+  )
+}
 
 function initialSelections(form: WeekForm): Selections {
   const selections = {} as Selections
@@ -267,28 +368,35 @@ export function LineupFormPanel({
     <form onSubmit={submit} className="mt-6">
       {/* Locked while saving, so nothing changed meanwhile can read as saved. */}
       <fieldset disabled={saving} className="min-w-0 space-y-6">
-        {!dirty && (
-          <p className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-sm text-muted-foreground">
-            <span>
-              {form.lineup ? "Your saved Lineup is shown." : "No Lineup saved for this Week yet."} Uses left count your other saved
-              Weeks, later ones included.
-            </span>
-            {!isAdmin && (
-              <HowToSheet
-                config={form.config}
-                defaultSection="fantasy"
-                triggerLabel="Scoring & backup rules"
-                triggerVariant="link"
-                showIcon={false}
-                openFullGuideInNewTab
-              />
-            )}
-          </p>
-        )}
+        <p className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-sm text-muted-foreground">
+          <span>
+            {!dirty && <>{form.lineup ? "Your saved Lineup is shown." : "No Lineup saved for this Week yet."} </>}
+            Uses left count your other saved Weeks, later ones included.
+          </span>
+          {!isAdmin && (
+            <HowToSheet
+              config={form.config}
+              contest={form.contest}
+              defaultSection="fantasy"
+              triggerLabel="Scoring & Backup rules"
+              triggerVariant="link"
+              showIcon={false}
+              openFullGuideInNewTab
+            />
+          )}
+        </p>
 
-        {SECTIONS.map(({ title, groups }) => (
+        {SECTIONS.filter(({ groups }) =>
+          groups.some((group) => GROUPS.find((g) => g.group === group)!.count(form.slots) > 0)
+        ).map(({ title, kind, groups }) => (
           <fieldset key={title} className="min-w-0">
-            <legend className="mb-2 text-sm font-semibold">{title}</legend>
+            <legend className="sr-only">{title}</legend>
+            <div className="mb-2 flex items-center gap-0.5">
+              <span aria-hidden className="text-sm font-semibold">
+                {title}
+              </span>
+              <ScoringTooltip kind={kind} weights={form.config.weights} />
+            </div>
             <ul className="grid grid-cols-2 gap-2 sm:grid-cols-4">
               {groups.flatMap((group) => {
                 const { label } = GROUPS.find((g) => g.group === group)!

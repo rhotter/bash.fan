@@ -4,10 +4,6 @@ import { FantasyHowToPageView } from "@/components/fantasy/how-to-page-view"
 import { fetchFantasyHowToPageData } from "@/lib/cached-page-data"
 import { parseContest } from "@/lib/fantasy/view-state"
 
-function contestParam(value: string | undefined) {
-  return value === undefined ? undefined : (parseContest(value) ?? "")
-}
-
 export const revalidate = 30
 
 export const metadata: Metadata = {
@@ -21,7 +17,9 @@ export default async function FantasyPickemHowToPage({
   searchParams: Promise<{ contest?: string }>
 }) {
   const params = await searchParams
-  const data = await fetchFantasyHowToPageData(contestParam(params.contest))
+  const contest = params.contest === undefined ? undefined : parseContest(params.contest)
+  if (contest === null) notFound()
+  const data = await fetchFantasyHowToPageData(contest)
   if (!data) notFound()
 
   return <FantasyHowToPageView data={data} initialGame="pickem" />

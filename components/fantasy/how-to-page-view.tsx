@@ -1,7 +1,8 @@
 "use client"
 
 import { ArrowLeft, BookOpen } from "lucide-react"
-import { useState } from "react"
+import { usePathname } from "next/navigation"
+import { useEffect, useState } from "react"
 import {
   AtAGlanceStrip,
   FantasyFaqAccordion,
@@ -41,18 +42,32 @@ export function FantasyHowToPageView({
   data: FantasyHowToPageData
   initialGame?: HowToGame
 }) {
-  const [game, setGame] = useState<HowToGame>(initialGame)
+  const pathname = usePathname()
+  const [game, setGame] = useState<HowToGame>(() =>
+    pathname === "/fantasy/pickem/how-to" ? "pickem" : initialGame
+  )
   const { config, contest, multipleContests, registrationOpen, hasLiveContest } = data
   const urlContest = multipleContests && contest ? contest : undefined
+
+  // Reconcile tab state with Next.js pathname after browser Back/Forward across
+  // /fantasy/how-to <-> /fantasy/pickem/how-to.
+  useEffect(() => {
+    if (pathname === "/fantasy/pickem/how-to") setGame("pickem")
+    else if (pathname === "/fantasy/how-to") setGame(initialGame)
+  }, [pathname, initialGame])
 
   const standingsHref = fantasyHref({ tab: game, weekId: null, contest: urlContest })
   const registerHref = contest ? `/fantasy/register?contest=${encodeURIComponent(contest)}` : "/fantasy/register"
   const closeSchedule = formatCloseSchedule(config.lock)
+  const hasGoalies = config.lineup.goalies > 0
+  const hasBackups = config.lineup.skaterBackups > 0 || config.lineup.goalieBackups > 0
+  const fantasyHeroCopy = `Pick a fresh weekly Lineup of BASH skaters${hasGoalies ? (config.lineup.goalies === 1 ? " and a goalie" : " and goalies") : ""}${hasBackups ? " with built-in Backup coverage for missed games" : ""} — no draft required. One free registration includes both Fantasy and Pick'em.`
 
   function handleGameChange(value: string) {
     const next: HowToGame = value === "pickem" ? "pickem" : "fantasy"
     setGame(next)
     window.history.replaceState(null, "", fantasyHowToHref({ game: next, contest: urlContest }))
+    document.title = next === "pickem" ? "How Pick'em Works" : "How Fantasy Works"
   }
 
   return (
@@ -91,7 +106,7 @@ export function FantasyHowToPageView({
               <p className="text-sm leading-relaxed text-muted-foreground sm:text-base">
                 {game === "pickem"
                   ? "Predict the final score of each Week's BASH games — winners decide the standings, and total goal error breaks ties. One free registration includes both Pick'em and weekly Fantasy Lineups."
-                  : "Pick a fresh weekly Lineup of BASH skaters and a goalie with built-in Backup coverage for missed games — no draft required. One free registration includes both Fantasy and Pick'em."}
+                  : fantasyHeroCopy}
               </p>
             </div>
 

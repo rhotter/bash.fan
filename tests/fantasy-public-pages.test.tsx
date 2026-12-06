@@ -142,7 +142,7 @@ describe("the standings page's Week and contest", () => {
 })
 
 describe("cached public pages", () => {
-  it.each(["fantasy-page-data-v3", "fantasy-manager-page-data-v3"])(
+  it.each(["fantasy-page-data-v4", "fantasy-manager-page-data-v4"])(
     "%s expires within 30 seconds and when admin changes drop the fantasy tag",
     (key) => {
       const call = cached.find(({ keys }) => keys.includes(key))

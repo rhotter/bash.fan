@@ -352,6 +352,7 @@ function buildWeekForm(manager: ManagerIdentity, { season, state, predictions }:
 
   return {
     teamName: manager.teamName,
+    contest: season.contest,
     status: runStatus(season.config, now),
     overview: buildWeekOverview({
       weekId: week.id,

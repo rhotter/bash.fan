@@ -80,6 +80,7 @@ export function ManagerPanel({ form, token, managerId }: { form: LineupForm; tok
           </TabsList>
           <HowToSheet
             config={form.config}
+            contest={form.contest}
             defaultSection={activeTab === "predictions" ? "pickem" : "fantasy"}
             triggerLabel={activeTab === "predictions" ? "How Pick'em works" : "How scoring works"}
             openFullGuideInNewTab
@@ -124,6 +125,7 @@ export function ManagerPanel({ form, token, managerId }: { form: LineupForm; tok
               saved={form.predictions}
               week={form.week}
               config={form.config}
+              contest={form.contest}
               token={token}
               onSaved={onSaved}
               onDirtyChange={setPredictionsDirty}

@@ -12,10 +12,13 @@ export function formatPoints(value: number) {
 
 /** Converts 24-hour `HH:MM` (e.g. `"08:00"`, `"12:00"`) into `"8:00 AM"` / `"12:00 PM"`. */
 export function formatCloseClock(time: string) {
+  if (!/^\d{1,2}:\d{2}$/.test(time)) return time
   const [hourText, minuteText] = time.split(":")
   const hour = Number(hourText)
   const minute = Number(minuteText)
-  if (!Number.isInteger(hour) || !Number.isInteger(minute)) return time
+  if (!Number.isInteger(hour) || !Number.isInteger(minute) || hour < 0 || hour > 23 || minute < 0 || minute > 59) {
+    return time
+  }
   const suffix = hour >= 12 ? "PM" : "AM"
   const twelve = hour % 12 === 0 ? 12 : hour % 12
   return `${twelve}:${String(minute).padStart(2, "0")} ${suffix}`
@@ -61,9 +64,9 @@ export function formatLineupSummary(lineup: FantasyConfig["lineup"]) {
 /** Short summary of per-Player season usage caps. */
 export function formatUsageCapSummary(config: FantasyConfig) {
   const { usageCap, lineup } = config
-  const skaterText = usageCap.skater === null ? "No skater cap" : `${usageCap.skater} skater uses`
+  const skaterText = usageCap.skater === null ? "No skater cap" : plural(usageCap.skater, "skater use")
   if (lineup.goalies === 0) return usageCap.skater === null ? "No usage cap" : `${skaterText} per Player`
-  const goalieText = usageCap.goalie === null ? "no goalie cap" : `${usageCap.goalie} goalie uses`
+  const goalieText = usageCap.goalie === null ? "no goalie cap" : plural(usageCap.goalie, "goalie use")
   if (usageCap.skater === null && usageCap.goalie === null) return "No usage cap"
   return `${skaterText}, ${goalieText}`
 }
@@ -109,7 +112,7 @@ export function buildSkaterWorkedExample(weights: FantasyConfig["weights"]["skat
       countLabel: "1",
       unitWeight: weights.ppg,
       points: roundPoints(1 * weights.ppg),
-      note: "Added on top of the goal",
+      note: weights.ppg !== 0 ? "Counted on top of the goal" : undefined,
     },
     { stat: "Assists (A)", countLabel: "1", unitWeight: weights.assist, points: roundPoints(1 * weights.assist) },
     { stat: "Penalty Minutes (PIM)", countLabel: "2 min", unitWeight: weights.pim, points: roundPoints(2 * weights.pim) },
@@ -118,7 +121,10 @@ export function buildSkaterWorkedExample(weights: FantasyConfig["weights"]["skat
   return {
     role: "Skater",
     headline: "2 G (1 PPG), 1 A, 2 PIM",
-    summary: "One of the two goals was scored on the power play, so it earns both the goal points and the PPG bonus.",
+    summary:
+      weights.ppg > 0
+        ? "One of the two goals was scored on the power play, so it earns both the goal points and the PPG bonus."
+        : "Each stat line is multiplied by its contest weight and summed to two decimal places.",
     lines,
     total,
   }
@@ -135,7 +141,10 @@ export function buildGoalieWorkedExample(weights: FantasyConfig["weights"]["goal
   return {
     role: "Goalie",
     headline: "22 SV, 1 GA, Win",
-    summary: "Goalie slots score only goalie stats. A shutout would also add the shutout points on top of saves and the win.",
+    summary:
+      weights.shutout > 0
+        ? "Goalie slots score only goalie stats. A shutout (0 GA) avoids any goal-against deduction and adds the shutout points on top of saves (and the win, if earned)."
+        : "Goalie slots score only goalie stats. Each stat line is multiplied by its contest weight and summed.",
     lines,
     total,
   }
@@ -203,8 +212,16 @@ export interface FantasyFaqItem {
 /** Builds config-accurate FAQ answers without using the word "lock" or "deadline". */
 export function buildFantasyFaq(config: FantasyConfig = DEFAULT_FANTASY_CONFIG): FantasyFaqItem[] {
   const closeSchedule = formatCloseSchedule(config.lock)
-  const hasBackups = config.lineup.skaterBackups > 0 || config.lineup.goalieBackups > 0
+  const hasSkaterBackups = config.lineup.skaterBackups > 0
+  const hasGoalieBackups = config.lineup.goalieBackups > 0
+  const hasBackups = hasSkaterBackups || hasGoalieBackups
   const hasGoalies = config.lineup.goalies > 0
+  const backupKindCopy =
+    hasSkaterBackups && hasGoalieBackups
+      ? "Backups are position-specific: a Skater Backup covers an absent Skater starter, and a Goalie Backup covers an absent Goalie starter (one absent starter per Backup)."
+      : hasSkaterBackups
+        ? "A Skater Backup covers an absent Skater starter (one absent starter per Backup)."
+        : "A Goalie Backup covers an absent Goalie starter (one absent starter per Backup)."
 
   const items: FantasyFaqItem[] = [
     {
@@ -247,8 +264,7 @@ export function buildFantasyFaq(config: FantasyConfig = DEFAULT_FANTASY_CONFIG):
             id: "backup-activation",
             category: "fantasy" as const,
             question: "When does a Backup step in, and do unused Backups cost a use?",
-            answer:
-              "Backups are position-specific: a Skater Backup covers an absent Skater starter, and a Goalie Backup covers an absent Goalie starter (one absent starter per Backup). Backups wait until every non-forfeit game in the Week is scored. If your starters all play, your Backup scores 0, costs 0 uses, and stays hidden in the public standings.",
+            answer: `${backupKindCopy} Backups wait until every non-forfeit game in the Week is scored. If your starters all play, your Backup scores 0, costs 0 uses, and stays hidden in the public standings.`,
           },
         ]
       : []),
@@ -259,21 +275,23 @@ export function buildFantasyFaq(config: FantasyConfig = DEFAULT_FANTASY_CONFIG):
       answer:
         config.usageCap.skater === null && (!hasGoalies || config.usageCap.goalie === null)
           ? "This contest has no per-Player usage cap, so you can select the same rostered Player as often as you'd like."
-          : `Usage caps are tracked separately for skater slots (${config.usageCap.skater === null ? "unlimited" : `${config.usageCap.skater} uses`})${hasGoalies ? ` and goalie slots (${config.usageCap.goalie === null ? "unlimited" : `${config.usageCap.goalie} uses`})` : ""}. A Player costs only 1 use for a Week even if they play multiple games that Week. Absent starters cost 0 uses. While a closed Week is waiting on a boxscore — or when you pick a starter for a future Week — that starter holds 1 use so you can't over-book; if they turn out absent, the use is returned automatically. Backups never hold a use ahead of time.`,
+          : `Usage caps are tracked separately for skater slots (${config.usageCap.skater === null ? "unlimited" : plural(config.usageCap.skater, "use")})${hasGoalies ? ` and goalie slots (${config.usageCap.goalie === null ? "unlimited" : plural(config.usageCap.goalie, "use")})` : ""}. A Player costs only 1 use for a Week they play in (including zero-stat games) — even if they play multiple games that Week. Absent starters cost 0 uses. While a closed Week is waiting on a boxscore — or when you pick a starter for a future Week — that starter holds 1 use so you can't over-book; if they turn out absent, the use is returned automatically.${hasBackups ? " Backups never hold a use ahead of time." : ""}`,
     },
     {
       id: "slot-stats-and-subs",
       category: "fantasy",
       question: "What if a Player subs for another team or plays the other position?",
-      answer:
-        "Each slot only scores stats for that slot's position (Skater slots read skater stats; Goalie slots read goalie stats). If a Player only plays the other position that Week, they count as absent for your slot. Sub appearances score 0 and don't count as attendance — so they don't cost a use and a Backup can step in.",
+      answer: `${
+        hasGoalies
+          ? "Each slot only scores stats for that slot's position (Skater slots read skater stats; Goalie slots read goalie stats). If a Player only plays the other position that Week, they count as absent for your slot."
+          : "Skater slots only read skater stats — if a Player only plays in goal that Week, they count as absent for your slot."
+      } Sub appearances score 0 and don't count as attendance — so they don't cost a use${hasBackups ? " and a Backup can step in" : ""}.`,
     },
     {
       id: "byes-and-trades",
       category: "fantasy",
       question: "What happens on a Bye Week or after a mid-season trade?",
-      answer:
-        "Players whose team has a Bye that Week can't be selected (even as a Backup). If a Player is traded mid-season, your selection follows the Player across their season teams — they're only on a Bye if none of their teams play that Week.",
+      answer: `Players whose team has a Bye that Week can't be selected${hasBackups ? " (even as a Backup)" : ""}. If a Player is traded mid-season, your selection follows the Player across their season teams — they're only on a Bye if none of their teams play that Week.`,
     },
     {
       id: "pickem-exact-score",
@@ -287,7 +305,7 @@ export function buildFantasyFaq(config: FantasyConfig = DEFAULT_FANTASY_CONFIG):
       category: "pickem",
       question: "Why can't I predict a tie? How do overtime and shootout games count?",
       answer:
-        "Every BASH game finishes with a winner, so tied score predictions aren't allowed. Overtime and shootout games are judged on the official final score, including the winning goal.",
+        "Every BASH game finishes with a winner, so tied score Predictions aren't allowed. Overtime and shootout games are judged on the official final score, including the winning goal.",
     },
     {
       id: "pickem-skip-games",

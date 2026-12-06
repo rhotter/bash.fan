@@ -113,7 +113,7 @@ export function HowToSheet({
                 <FantasyRulesSection config={config} compact />
               </TabsContent>
               <TabsContent value="pickem" className="mt-0">
-                <PickemRulesSection config={config} compact />
+                <PickemRulesSection config={config} compact openLinksInNewTab={openFullGuideInNewTab} />
               </TabsContent>
               <TabsContent value="faq" className="mt-0">
                 <FantasyFaqAccordion config={config} compact />

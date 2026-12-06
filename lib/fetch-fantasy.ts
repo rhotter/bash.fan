@@ -202,13 +202,11 @@ export async function fetchFantasyManager(managerId: number) {
 export type FantasyManagerPageData = NonNullable<Awaited<ReturnType<typeof fetchFantasyManager>>>
 
 /**
- * Live contest config & status for the standalone Fantasy / Pick'em How-To pages.
- * Falls back cleanly to standard BASH defaults when no contest is active; returns null
- * only if the caller explicitly named a contest key that doesn't exist.
+ * Resolves live contest config & status for the standalone Fantasy / Pick'em How-To pages
+ * from a pre-fetched list of current-season contests (keeping caching zero-argument and immune
+ * to arbitrary `?contest=` keyspace amplification).
  */
-export async function fetchFantasyHowToData(contest?: string) {
-  const now = new Date()
-  const allContests = await listCurrentFantasyContests()
+export function resolveFantasyHowToData(allContests: FantasySeason[], contest?: string, now = new Date()) {
   const season = pickContest(allContests, contest, now)
   if (contest !== undefined && !season) return null
   if (!season) {
@@ -228,4 +226,14 @@ export async function fetchFantasyHowToData(contest?: string) {
     registrationOpen: takesRegistrations(status),
     hasLiveContest: true,
   }
+}
+
+/**
+ * Live contest config & status for the standalone Fantasy / Pick'em How-To pages.
+ * Falls back cleanly to standard BASH defaults when no contest is active; returns null
+ * only if the caller explicitly named a contest key that doesn't exist.
+ */
+export async function fetchFantasyHowToData(contest?: string) {
+  const allContests = await listCurrentFantasyContests()
+  return resolveFantasyHowToData(allContests, contest, new Date())
 }

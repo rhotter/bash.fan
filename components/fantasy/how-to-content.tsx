@@ -1,4 +1,5 @@
 import { CalendarClock, Check, ChevronRight, ShieldCheck, Trophy, Users } from "lucide-react"
+import { useId } from "react"
 import { IntentLink } from "@/components/intent-link"
 import { DEFAULT_FANTASY_CONFIG, type FantasyConfig } from "@/lib/fantasy/config"
 import { GOALIE_WEIGHTS, SKATER_WEIGHTS } from "@/lib/fantasy/config-draft"
@@ -70,7 +71,7 @@ export function WeeklyLoopSteps({ config = DEFAULT_FANTASY_CONFIG }: { config?: 
     {
       step: "2",
       title: "Set your Lineup & Predictions each Week",
-      body: `Choose your weekly Fantasy Lineup and optional Pick'em score predictions from your Manager Link. Edit freely or pick ahead for upcoming Weeks until ${closeSchedule}.`,
+      body: `Choose your weekly Fantasy Lineup and optional Pick'em score Predictions from your Manager Link. Edit freely or pick ahead for upcoming Weeks until ${closeSchedule}.`,
     },
     {
       step: "3",
@@ -116,7 +117,7 @@ const GOALIE_STAT_META: Record<keyof FantasyConfig["weights"]["goalie"], { abbr:
   save: { abbr: "SV", label: "Save" },
   goalAgainst: { abbr: "GA", label: "Goal Against" },
   win: { abbr: "W", label: "Win" },
-  shutout: { abbr: "SO", label: "Shutout", note: "Added on top of saves & win" },
+  shutout: { abbr: "SO", label: "Shutout", note: "Added on top of saves (and win, if earned)" },
 }
 
 function WorkedExampleCard({ example }: { example: WorkedFantasyExample }) {
@@ -141,10 +142,10 @@ function WorkedExampleCard({ example }: { example: WorkedFantasyExample }) {
                 <span>{line.stat}</span>
                 {line.note && <span className="block text-[11px] text-muted-foreground">{line.note}</span>}
               </th>
-              <td className="py-1.5 text-right text-muted-foreground">
+              <td className="py-1.5 text-right whitespace-nowrap text-muted-foreground">
                 {line.countLabel} × {formatPoints(line.unitWeight)}
               </td>
-              <td className="py-1.5 text-right font-semibold text-foreground">{formatPoints(line.points)}</td>
+              <td className="py-1.5 text-right whitespace-nowrap font-semibold text-foreground">{formatPoints(line.points)}</td>
             </tr>
           ))}
         </tbody>
@@ -172,19 +173,28 @@ export function FantasyRulesSection({
   compact?: boolean
 }) {
   const hasGoalies = config.lineup.goalies > 0
-  const hasBackups = config.lineup.skaterBackups > 0 || config.lineup.goalieBackups > 0
+  const hasSkaterBackups = config.lineup.skaterBackups > 0
+  const hasGoalieBackups = config.lineup.goalieBackups > 0
+  const hasBackups = hasSkaterBackups || hasGoalieBackups
   const skaterExample = buildSkaterWorkedExample(config.weights.skater)
   const goalieExample = hasGoalies ? buildGoalieWorkedExample(config.weights.goalie) : null
 
+  const backupKindDescription =
+    hasSkaterBackups && hasGoalieBackups
+      ? "Skater Backups only cover absent Skaters and Goalie Backups only cover absent Goalies (one absent starter per Backup)."
+      : hasSkaterBackups
+        ? "Skater Backups cover absent Skaters (one absent starter per Backup)."
+        : "Goalie Backups cover absent Goalies (one absent starter per Backup)."
+
   const slotCards = [
     {
-      title: `Skaters (${config.lineup.skaters} required)`,
+      title: `${config.lineup.skaters === 1 ? "Skater" : "Skaters"} (${config.lineup.skaters} required)`,
       body: "Pick any rostered Players on teams playing this Week — no per-team limit. Skater slots score only skater stats (G, A, PPG, SHG, PIM).",
     },
     ...(hasGoalies
       ? [
           {
-            title: `Goalie (${config.lineup.goalies} required)`,
+            title: `${config.lineup.goalies === 1 ? "Goalie" : "Goalies"} (${config.lineup.goalies} required)`,
             body: 'Defaults to Players who have appeared in goal this season, with a toggle to show every rostered Player. Goalie slots score only goalie stats (SV, GA, W, SO).',
           },
         ]
@@ -309,24 +319,26 @@ export function FantasyRulesSection({
       {/* 3. Usage caps, Backups, Attendance & Edge Cases */}
       <section className="space-y-3">
         <h3 className={cn("font-semibold tracking-tight text-foreground", compact ? "text-base" : "text-lg")}>
-          Usage caps, Backups &amp; BASH attendance rules
+          {hasBackups ? "Usage caps, Backups & BASH attendance rules" : "Usage caps & BASH attendance rules"}
         </h3>
         <div className={cn("grid grid-cols-1 gap-3", !compact && "md:grid-cols-2")}>
           <div className="rounded-xl border border-border bg-card p-4 space-y-2">
             <p className="text-sm font-semibold text-foreground">Season usage caps</p>
             <ul className="space-y-1.5 text-xs leading-relaxed text-muted-foreground">
               <li>
-                <span className="font-medium text-foreground">Separate counters by position:</span>{" "}
+                <span className="font-medium text-foreground">
+                  {hasGoalies ? "Separate counters by position:" : "Per-Player limit:"}
+                </span>{" "}
                 {config.usageCap.skater === null
                   ? "No cap on skater slots."
-                  : `Up to ${config.usageCap.skater} skater uses per Player per contest.`}
+                  : `Up to ${config.usageCap.skater} skater ${config.usageCap.skater === 1 ? "use" : "uses"} per Player per contest.`}
                 {hasGoalies &&
                   (config.usageCap.goalie === null
                     ? " No cap on goalie slots."
-                    : ` Up to ${config.usageCap.goalie} goalie uses per Player per contest.`)}
+                    : ` Up to ${config.usageCap.goalie} goalie ${config.usageCap.goalie === 1 ? "use" : "uses"} per Player per contest.`)}
               </li>
               <li>
-                <span className="font-medium text-foreground">1 use per Week played:</span> A Player only burns 1 use for a Week they actually score in — even if they play multiple games that Week.
+                <span className="font-medium text-foreground">1 use per Week played:</span> A Player costs only 1 use for a Week they play in (including zero-stat games) — even if they play multiple games that Week.
               </li>
               <li>
                 <span className="font-medium text-foreground">Held uses &amp; automatic refunds:</span> Starters in pending closed Weeks or future Weeks you picked ahead hold 1 use at save time so you can&apos;t over-book. If a starter ends up absent, that use returns automatically.
@@ -340,21 +352,23 @@ export function FantasyRulesSection({
           </div>
 
           <div className="rounded-xl border border-border bg-card p-4 space-y-2">
-            <p className="text-sm font-semibold text-foreground">Backups, Subs &amp; Bye Weeks</p>
+            <p className="text-sm font-semibold text-foreground">
+              {hasBackups ? "Backups, Subs & Bye Weeks" : "Subs & Bye Weeks"}
+            </p>
             <ul className="space-y-1.5 text-xs leading-relaxed text-muted-foreground">
               {hasBackups && (
                 <li>
-                  <span className="font-medium text-foreground">Kind-specific Backups:</span> Skater Backups only cover absent Skaters and Goalie Backups only cover absent Goalies (one absent starter per Backup). Backups wait until the Week&apos;s final game is scored, cost 0 uses if unused, and stay hidden in public standings unless they come in.
+                  <span className="font-medium text-foreground">Position-specific Backups:</span> {backupKindDescription} Backups wait until every non-forfeit game in the Week is scored, cost 0 uses if unused, and stay hidden in public standings unless they come in.
                 </li>
               )}
               <li>
                 <span className="font-medium text-foreground">Attendance &amp; zero-stat games:</span> Dressing for your own team in that slot&apos;s position counts as played even with zero stats. Playing only the other position counts as absent for that slot.
               </li>
               <li>
-                <span className="font-medium text-foreground">Sub appearances don&apos;t count:</span> Games played as a Sub score 0 and don&apos;t count as attendance — no use is charged and a Backup can step in.
+                <span className="font-medium text-foreground">Sub appearances don&apos;t count:</span> Games played as a Sub score 0 and don&apos;t count as attendance — no use is charged{hasBackups ? " and a Backup can step in" : ""}.
               </li>
               <li>
-                <span className="font-medium text-foreground">Bye Weeks &amp; trades:</span> Players on a Bye can&apos;t be selected (even as a Backup). Traded Players follow their games across their season teams.
+                <span className="font-medium text-foreground">Bye Weeks &amp; trades:</span> Players on a Bye can&apos;t be selected{hasBackups ? " (even as a Backup)" : ""}. Traded Players follow their games across their season teams.
               </li>
             </ul>
           </div>
@@ -364,14 +378,17 @@ export function FantasyRulesSection({
   )
 }
 
-/** Complete Pick'em rules: score predictions, winners-first standings, goal-error tiebreaker, worked example & matchup aids. */
+/** Complete Pick'em rules: score Predictions, winners-first standings, goal-error tiebreaker, worked example & matchup aids. */
 export function PickemRulesSection({
   config = DEFAULT_FANTASY_CONFIG,
   compact = false,
+  openLinksInNewTab = false,
 }: {
   config?: FantasyConfig
   /** Compact density for the in-context Sheet overlay. */
   compact?: boolean
+  /** Open internal links (such as Playoff Odds) in a new tab so unsaved form state isn't lost. */
+  openLinksInNewTab?: boolean
 }) {
   const closeSchedule = formatCloseSchedule(config.lock)
 
@@ -438,24 +455,24 @@ export function PickemRulesSection({
         </div>
 
         <div className="overflow-x-auto rounded-xl border border-border bg-card">
-          <table className="w-full min-w-[30rem] text-xs tabular-nums">
+          <table className="w-full min-w-[23rem] text-xs tabular-nums">
             <thead>
               <tr className="border-b border-border bg-muted/40 text-muted-foreground">
-                <th scope="col" className="px-3 py-2 text-left font-medium">Game &amp; Final</th>
-                <th scope="col" className="px-3 py-2 text-left font-medium">{PICKEM_WORKED_EXAMPLE.managerAName}</th>
-                <th scope="col" className="px-3 py-2 text-left font-medium">{PICKEM_WORKED_EXAMPLE.managerBName}</th>
+                <th scope="col" className="px-2.5 py-2 text-left font-medium sm:px-3">Game &amp; Final</th>
+                <th scope="col" className="px-2.5 py-2 text-left font-medium sm:px-3">{PICKEM_WORKED_EXAMPLE.managerAName}</th>
+                <th scope="col" className="px-2.5 py-2 text-left font-medium sm:px-3">{PICKEM_WORKED_EXAMPLE.managerBName}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border">
               {PICKEM_WORKED_EXAMPLE.games.map((game) => (
                 <tr key={game.matchup}>
-                  <th scope="row" className="px-3 py-2.5 text-left font-normal text-foreground">
+                  <th scope="row" className="px-2.5 py-2.5 text-left font-normal text-foreground sm:px-3">
                     <span className="block font-medium">{game.matchup}</span>
                     <span className="text-muted-foreground">
                       Final {game.actualAway}–{game.actualHome}
                     </span>
                   </th>
-                  <td className="px-3 py-2.5">
+                  <td className="px-2.5 py-2.5 sm:px-3">
                     {game.managerA ? (
                       <div className="space-y-0.5">
                         <span className="inline-flex items-center gap-1 font-medium text-foreground">
@@ -471,7 +488,7 @@ export function PickemRulesSection({
                       </div>
                     )}
                   </td>
-                  <td className="px-3 py-2.5">
+                  <td className="px-2.5 py-2.5 sm:px-3">
                     {game.managerB && (
                       <div className="space-y-0.5">
                         <span className="inline-flex items-center gap-1 font-medium text-foreground">
@@ -489,16 +506,16 @@ export function PickemRulesSection({
             </tbody>
             <tfoot>
               <tr className="border-t border-foreground/20 bg-muted/30">
-                <th scope="row" className="px-3 py-2.5 text-left font-semibold text-foreground">
+                <th scope="row" className="px-2.5 py-2.5 text-left font-semibold text-foreground sm:px-3">
                   Week total
                 </th>
-                <td className="px-3 py-2.5 font-semibold text-foreground">
+                <td className="px-2.5 py-2.5 font-semibold text-foreground sm:px-3">
                   {PICKEM_WORKED_EXAMPLE.managerATotal.correct} correct · {PICKEM_WORKED_EXAMPLE.managerATotal.goalError} off{" "}
                   <span className="ml-1 inline-block rounded-full border border-border bg-card px-1.5 py-0.5 text-[11px] font-medium">
                     1st
                   </span>
                 </td>
-                <td className="px-3 py-2.5 text-muted-foreground">
+                <td className="px-2.5 py-2.5 text-muted-foreground sm:px-3">
                   <span className="font-semibold text-foreground">{PICKEM_WORKED_EXAMPLE.managerBTotal.correct} correct</span> ·{" "}
                   {PICKEM_WORKED_EXAMPLE.managerBTotal.goalError} off{" "}
                   <span className="ml-1 inline-block rounded-full border border-border bg-card px-1.5 py-0.5 text-[11px] font-medium">
@@ -512,42 +529,58 @@ export function PickemRulesSection({
       </section>
 
       {/* 3. Optional picks, Matchup Aids & Forfeits */}
-      <section className={cn("grid grid-cols-1 gap-3", !compact && "md:grid-cols-2")}>
-        <div className="rounded-xl border border-border bg-card p-4 space-y-2">
-          <p className="text-sm font-semibold text-foreground">Skipping games &amp; forfeits</p>
-          <ul className="space-y-1.5 text-xs leading-relaxed text-muted-foreground">
-            <li>
-              <span className="font-medium text-foreground">No penalty for skipping:</span> Leave both score boxes blank (or click <span className="font-medium text-foreground">Clear</span>) to skip any game. Goal error only sums games you actually predicted.
-            </li>
-            <li>
-              <span className="font-medium text-foreground">OT &amp; shootout games:</span> Judged on the official final score, including the winning goal.
-            </li>
-            <li>
-              <span className="font-medium text-foreground">Forfeits are voided:</span> A forfeited game counts for nobody — 0 correct and 0 goal error.
-            </li>
-            <li>
-              <span className="font-medium text-foreground">Standings ties:</span> Managers tied on both correct winners and total goal error share a rank (e.g. 1, 2, 2, 4).
-            </li>
-          </ul>
-        </div>
+      <section className="space-y-3">
+        <h3 className={cn("font-semibold tracking-tight text-foreground", compact ? "text-base" : "text-lg")}>
+          Skipping games, forfeits &amp; matchup aids
+        </h3>
+        <div className={cn("grid grid-cols-1 gap-3", !compact && "md:grid-cols-2")}>
+          <div className="rounded-xl border border-border bg-card p-4 space-y-2">
+            <p className="text-sm font-semibold text-foreground">Skipping games &amp; forfeits</p>
+            <ul className="space-y-1.5 text-xs leading-relaxed text-muted-foreground">
+              <li>
+                <span className="font-medium text-foreground">No penalty for skipping:</span> Leave both score boxes blank (or click <span className="font-medium text-foreground">Clear</span>) to skip any game. Goal error only sums games you actually predicted.
+              </li>
+              <li>
+                <span className="font-medium text-foreground">OT &amp; shootout games:</span> Judged on the official final score, including the winning goal.
+              </li>
+              <li>
+                <span className="font-medium text-foreground">Forfeits are voided:</span> A forfeited game counts for nobody — 0 correct and 0 goal error.
+              </li>
+              <li>
+                <span className="font-medium text-foreground">Standings ties:</span> Managers tied on both correct winners and total goal error share a rank (e.g. 1, 2, 2, 4).
+              </li>
+            </ul>
+          </div>
 
-        <div className="rounded-xl border border-border bg-card p-4 space-y-2">
-          <p className="text-sm font-semibold text-foreground">Matchup aids on the Pick&apos;em sheet</p>
-          <ul className="space-y-1.5 text-xs leading-relaxed text-muted-foreground">
-            <li>
-              <span className="font-medium text-foreground">GF/gm &amp; GA/gm averages:</span> Each team&apos;s season average goals for and goals against per completed non-forfeit game appear right under their name.
-            </li>
-            <li>
-              <span className="font-medium text-foreground">Pre-game win odds:</span> Upcoming matchups display win probabilities from the same BASH Weighted model used on{" "}
-              <IntentLink href="/playoff-odds" className="font-medium text-foreground underline underline-offset-2">
-                Playoff Odds
-              </IntentLink>
-              .
-            </li>
-            <li>
-              <span className="font-medium text-foreground">Faster scoring updates:</span> Pick&apos;em only needs a game&apos;s final score to grade, so it doesn&apos;t have to wait for full boxscore entry.
-            </li>
-          </ul>
+          <div className="rounded-xl border border-border bg-card p-4 space-y-2">
+            <p className="text-sm font-semibold text-foreground">Matchup aids on the Pick&apos;em sheet</p>
+            <ul className="space-y-1.5 text-xs leading-relaxed text-muted-foreground">
+              <li>
+                <span className="font-medium text-foreground">GF/gm &amp; GA/gm averages:</span> Each team&apos;s season average goals for and goals against per completed non-forfeit game appear right under their name.
+              </li>
+              <li>
+                <span className="font-medium text-foreground">Pre-game win odds:</span> Upcoming matchups display win probabilities from the same BASH Weighted model used on{" "}
+                {openLinksInNewTab ? (
+                  <a
+                    href="/playoff-odds"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="font-medium text-foreground underline underline-offset-2"
+                  >
+                    Playoff Odds
+                  </a>
+                ) : (
+                  <IntentLink href="/playoff-odds" className="font-medium text-foreground underline underline-offset-2">
+                    Playoff Odds
+                  </IntentLink>
+                )}
+                .
+              </li>
+              <li>
+                <span className="font-medium text-foreground">Faster scoring updates:</span> Pick&apos;em only needs a game&apos;s final score to grade, so it doesn&apos;t have to wait for full boxscore entry.
+              </li>
+            </ul>
+          </div>
         </div>
       </section>
     </div>
@@ -628,13 +661,14 @@ export function FantasyFaqAccordion({
   const items = categories
     ? categories.flatMap((category) => all.filter((item) => item.category === category))
     : all
-  const headingId = compact ? "fantasy-sheet-faq-heading" : "fantasy-faq-heading"
+  const headingId = useId()
+  const Heading = compact ? "h3" : "h2"
 
   return (
     <section aria-labelledby={headingId} className="space-y-3">
-      <h2 id={headingId} className={cn("font-semibold tracking-tight text-foreground", compact ? "text-base" : "text-lg")}>
+      <Heading id={headingId} className={cn("font-semibold tracking-tight text-foreground", compact ? "text-base" : "text-lg")}>
         {heading}
-      </h2>
+      </Heading>
       <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
         {items.map((item) => (
           <details key={item.id} className="fantasy-faq-details group">

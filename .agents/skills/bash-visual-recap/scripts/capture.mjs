@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process"
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
@@ -39,24 +39,33 @@ function parseArgs(argv) {
       "Usage: node capture.mjs --base-url <url> --out-dir <dir> --config <shots.json> [--port 9229] [--chrome <path>]"
     )
   }
+  if (!Number.isInteger(args.port) || args.port < 1 || args.port > 65535) {
+    throw new Error(`Invalid --port value: ${String(args.port)} (expected an integer between 1 and 65535)`)
+  }
+  if (!existsSync(args.chromePath)) {
+    throw new Error(`Chrome executable not found at "${args.chromePath}". Set CHROME_PATH or pass --chrome <path>.`)
+  }
   return args
 }
 
-async function waitForDebugger(port) {
-  for (let i = 0; i < 50; i += 1) {
-    try {
-      const response = await fetch(`http://127.0.0.1:${port}/json/list`)
-      if (response.ok) {
-        const targets = await response.json()
-        const page = targets.find((target) => target.type === "page")
-        if (page?.webSocketDebuggerUrl) return page.webSocketDebuggerUrl
+async function waitForDebugger(port, chromeExitPromise) {
+  const poll = (async () => {
+    for (let i = 0; i < 50; i += 1) {
+      try {
+        const response = await fetch(`http://127.0.0.1:${port}/json/list`)
+        if (response.ok) {
+          const targets = await response.json()
+          const page = targets.find((target) => target.type === "page")
+          if (page?.webSocketDebuggerUrl) return page.webSocketDebuggerUrl
+        }
+      } catch {
+        // Chrome DevTools endpoint is still starting up.
       }
-    } catch {
-      // Chrome DevTools endpoint is still starting up.
+      await delay(200)
     }
-    await delay(200)
-  }
-  throw new Error(`Timed out waiting for Chrome DevTools on port ${port}`)
+    throw new Error(`Timed out waiting for Chrome DevTools on port ${port}`)
+  })()
+  return Promise.race([poll, chromeExitPromise])
 }
 
 class CdpClient {
@@ -64,6 +73,15 @@ class CdpClient {
     this.socket = socket
     this.nextId = 0
     this.pending = new Map()
+    this.listeners = new Map()
+
+    const rejectAll = (reason) => {
+      for (const { reject: fail } of this.pending.values()) fail(reason)
+      this.pending.clear()
+    }
+
+    socket.addEventListener("close", () => rejectAll(new Error("Chrome DevTools WebSocket closed unexpectedly")))
+    socket.addEventListener("error", () => rejectAll(new Error("Chrome DevTools WebSocket error")))
     socket.addEventListener("message", (event) => {
       const message = JSON.parse(String(event.data))
       if (message.id && this.pending.has(message.id)) {
@@ -71,6 +89,10 @@ class CdpClient {
         this.pending.delete(message.id)
         if (message.error) fail(new Error(message.error.message))
         else done(message.result)
+        return
+      }
+      if (message.method && this.listeners.has(message.method)) {
+        for (const listener of this.listeners.get(message.method)) listener(message.params)
       }
     })
   }
@@ -81,6 +103,27 @@ class CdpClient {
       this.pending.set(id, { resolve: done, reject: fail })
       this.socket.send(JSON.stringify({ id, method, params }))
     })
+  }
+
+  onceEvent(method, timeoutMs = 15000) {
+    return new Promise((done, fail) => {
+      const timer = setTimeout(() => {
+        this.offEvent(method, handler)
+        fail(new Error(`Timed out waiting for CDP event ${method}`))
+      }, timeoutMs)
+      const handler = (params) => {
+        clearTimeout(timer)
+        this.offEvent(method, handler)
+        done(params)
+      }
+      const set = this.listeners.get(method) ?? new Set()
+      set.add(handler)
+      this.listeners.set(method, set)
+    })
+  }
+
+  offEvent(method, handler) {
+    this.listeners.get(method)?.delete(handler)
   }
 }
 
@@ -94,22 +137,38 @@ async function setViewport(cdp, viewport = {}) {
 }
 
 async function navigateAndWait(cdp, url, { waitForText, waitForSelector }) {
+  const loaded = cdp.onceEvent("Page.loadEventFired", 20000)
   await cdp.send("Page.navigate", { url })
-  for (let i = 0; i < 60; i += 1) {
-    await delay(250)
-    const result = await cdp.send("Runtime.evaluate", {
-      expression: `(() => {
-        if (document.readyState !== "complete") return false;
-        const text = ${JSON.stringify(waitForText ?? null)};
-        if (text && !(document.body.textContent || "").includes(text)) return false;
-        const selector = ${JSON.stringify(waitForSelector ?? null)};
-        if (selector && !document.querySelector(selector)) return false;
-        return true;
-      })()`,
-      returnByValue: true,
-    })
-    if (result.result?.value) break
+  await loaded
+
+  if (waitForText || waitForSelector) {
+    let matched = false
+    for (let i = 0; i < 60; i += 1) {
+      const result = await cdp.send("Runtime.evaluate", {
+        expression: `(() => {
+          if (document.readyState !== "complete") return false;
+          const text = ${JSON.stringify(waitForText ?? null)};
+          if (text && !(document.body.textContent || "").includes(text)) return false;
+          const selector = ${JSON.stringify(waitForSelector ?? null)};
+          if (selector && !document.querySelector(selector)) return false;
+          return true;
+        })()`,
+        returnByValue: true,
+      })
+      if (result.result?.value) {
+        matched = true
+        break
+      }
+      await delay(250)
+    }
+    if (!matched) {
+      const target = [waitForText && `text "${waitForText}"`, waitForSelector && `selector "${waitForSelector}"`]
+        .filter(Boolean)
+        .join(" and ")
+      throw new Error(`Timed out waiting for ${target} on ${url}`)
+    }
   }
+
   await cdp.send("Runtime.evaluate", {
     expression:
       "document.fonts.ready.then(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))",
@@ -119,11 +178,20 @@ async function navigateAndWait(cdp, url, { waitForText, waitForSelector }) {
 }
 
 async function runAction(cdp, action) {
+  if (!action || typeof action !== "object") {
+    throw new Error(`Invalid shot action: ${JSON.stringify(action)}`)
+  }
   if (typeof action.waitMs === "number") {
+    if (!Number.isFinite(action.waitMs) || action.waitMs < 0) {
+      throw new Error(`Invalid waitMs value: ${String(action.waitMs)}`)
+    }
     await delay(action.waitMs)
     return
   }
-  if (typeof action.scrollTo === "number") {
+  if ("scrollTo" in action) {
+    if (typeof action.scrollTo !== "number" || !Number.isFinite(action.scrollTo)) {
+      throw new Error(`Invalid scrollTo value: ${String(action.scrollTo)}`)
+    }
     await cdp.send("Runtime.evaluate", {
       expression: `window.scrollTo(0, ${action.scrollTo})`,
     })
@@ -167,7 +235,9 @@ async function runAction(cdp, action) {
     })
     if (!result.result?.value) throw new Error(`Interactive element not found: ${action.clickText}`)
     await delay(action.afterMs ?? 600)
+    return
   }
+  throw new Error(`Unsupported shot action: ${JSON.stringify(action)}`)
 }
 
 async function captureShot(cdp, outDir, shot) {
@@ -212,12 +282,23 @@ async function main() {
     { stdio: "ignore" }
   )
 
+  const chromeExit = new Promise((_, fail) => {
+    chrome.once("error", (err) => fail(new Error(`Failed to launch Chrome: ${err.message}`)))
+    chrome.once("exit", (code, signal) =>
+      fail(new Error(`Chrome exited before DevTools became ready (code=${String(code)}, signal=${String(signal)})`))
+    )
+  })
+  // Prevent unhandledRejection when Chrome is intentionally killed in finally.
+  chromeExit.catch(() => {})
+
   try {
-    const wsUrl = await waitForDebugger(port)
+    const wsUrl = await waitForDebugger(port, chromeExit)
     const socket = new WebSocket(wsUrl)
     await new Promise((done, fail) => {
       socket.addEventListener("open", done, { once: true })
-      socket.addEventListener("error", fail, { once: true })
+      socket.addEventListener("error", () => fail(new Error(`Could not connect to Chrome DevTools at ${wsUrl}`)), {
+        once: true,
+      })
     })
     const cdp = new CdpClient(socket)
     await cdp.send("Page.enable")
