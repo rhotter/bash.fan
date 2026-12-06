@@ -5,6 +5,7 @@ import { useState } from "react"
 import { IntentLink } from "@/components/intent-link"
 import { Button } from "@/components/ui/button"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { HowToSheet } from "@/components/fantasy/how-to-sheet"
 import { OpenContestList } from "@/components/fantasy/open-contests"
 import { PickRow, pickedSide } from "@/components/fantasy/pick-row"
 import { FantasyStandingsTable } from "@/components/fantasy/standings-table"
@@ -433,11 +434,19 @@ export function FantasyStandingsView({
                   : "This run has ended."}
           </p>
         </div>
-        {(data.status === "active" || data.status === "upcoming") && (
-          <Button asChild size="sm">
-            <IntentLink href={`/fantasy/register?contest=${encodeURIComponent(data.contest)}`}>Join Fantasy</IntentLink>
-          </Button>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          <HowToSheet
+            config={data.config}
+            contest={data.contests.length > 1 ? data.contest : undefined}
+            defaultSection={view.tab}
+            triggerLabel="How it works"
+          />
+          {(data.status === "active" || data.status === "upcoming") && (
+            <Button asChild size="sm">
+              <IntentLink href={`/fantasy/register?contest=${encodeURIComponent(data.contest)}`}>Join Fantasy</IntentLink>
+            </Button>
+          )}
+        </div>
       </div>
 
       {data.contests.length > 1 && <ContestNav data={data} />}
@@ -462,17 +471,40 @@ export function FantasyStandingsView({
       <TabNav view={view} switchTo={changeView} />
 
       {view.tab === "fantasy" ? (
-        <FantasyStandingsTable
-          weeks={weeks}
-          season={season}
-          scope={ranges.fantasy === "season" ? { range: "season" } : { range: "weekly", weekId: view.weekId }}
-          onSeason={() => setRange("season")}
-          onWeek={(weekId) => changeWeek({ ...view, weekId })}
-        />
+        <div className="space-y-3">
+          <p className="mx-auto flex max-w-3xl flex-wrap items-baseline gap-x-2 gap-y-1 text-sm text-muted-foreground">
+            <span>Weekly Lineup scored from Player stats. Unused Backups cost no uses.</span>
+            <HowToSheet
+              config={data.config}
+              contest={data.contests.length > 1 ? data.contest : undefined}
+              defaultSection="fantasy"
+              triggerLabel="Scoring & rules"
+              triggerVariant="link"
+              showIcon={false}
+            />
+          </p>
+          <FantasyStandingsTable
+            weeks={weeks}
+            season={season}
+            scope={ranges.fantasy === "season" ? { range: "season" } : { range: "weekly", weekId: view.weekId }}
+            onSeason={() => setRange("season")}
+            onWeek={(weekId) => changeWeek({ ...view, weekId })}
+          />
+        </div>
       ) : (
         <div className="mx-auto max-w-3xl space-y-3">
-          <p className="text-sm text-muted-foreground">
-            Ranked by winners picked correctly. Predicted scores only break ties: fewer total goals off ranks higher.
+          <p className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-sm text-muted-foreground">
+            <span>
+              Ranked by winners picked correctly. Predicted scores only break ties: fewer total goals off ranks higher.
+            </span>
+            <HowToSheet
+              config={data.config}
+              contest={data.contests.length > 1 ? data.contest : undefined}
+              defaultSection="pickem"
+              triggerLabel="How Pick'em works"
+              triggerVariant="link"
+              showIcon={false}
+            />
           </p>
           <StandingsToggle
             which={ranges.pickem}

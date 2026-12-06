@@ -1,6 +1,7 @@
 "use client"
 
 import { useEffect, useState, type FormEvent } from "react"
+import { HowToSheet } from "@/components/fantasy/how-to-sheet"
 import { LineupSlotCard } from "@/components/fantasy/lineup-slot-card"
 import { UnsavedBadge } from "@/components/fantasy/unsaved-badge"
 import { Button } from "@/components/ui/button"
@@ -207,9 +208,21 @@ export function LineupFormPanel({
       {/* Locked while saving, so nothing changed meanwhile can read as saved. */}
       <fieldset disabled={saving} className="min-w-0 space-y-6">
         {!dirty && (
-          <p className="text-sm text-muted-foreground">
-            {form.lineup ? "Your saved Lineup is shown." : "No Lineup saved for this Week yet."} Uses left count your other saved
-            Weeks, later ones included.
+          <p className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-sm text-muted-foreground">
+            <span>
+              {form.lineup ? "Your saved Lineup is shown." : "No Lineup saved for this Week yet."} Uses left count your other saved
+              Weeks, later ones included.
+            </span>
+            {!isAdmin && (
+              <HowToSheet
+                config={form.config}
+                defaultSection="fantasy"
+                triggerLabel="Scoring & backup rules"
+                triggerVariant="link"
+                showIcon={false}
+                openFullGuideInNewTab
+              />
+            )}
           </p>
         )}
 

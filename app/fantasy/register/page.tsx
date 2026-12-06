@@ -1,8 +1,10 @@
 import type { Metadata } from "next"
 import { notFound, redirect } from "next/navigation"
+import { HowToSheet } from "@/components/fantasy/how-to-sheet"
 import { OpenContestList } from "@/components/fantasy/open-contests"
 import { RegistrationForm } from "@/components/fantasy/registration-form"
 import { IntentLink } from "@/components/intent-link"
+import { formatCloseSchedule, formatLineupSummary } from "@/lib/fantasy/how-to"
 import { listCurrentFantasyContests, otherOpenContests, parseContest, pickRegistrationContest } from "@/lib/fantasy/season"
 import { contestLabel, fantasyHref } from "@/lib/fantasy/view-state"
 import { runStatus, takesRegistrations } from "@/lib/fantasy/week"
@@ -29,7 +31,14 @@ export default async function FantasyRegisterPage({ searchParams }: { searchPara
 
   return (
     <main className="mx-auto w-full max-w-md flex-1 px-4 py-8">
-      <h1 className="text-2xl font-bold tracking-tight">Join Fantasy</h1>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h1 className="text-2xl font-bold tracking-tight">Join Fantasy</h1>
+        <HowToSheet
+          config={season.config}
+          contest={contests.length > 1 ? season.contest : undefined}
+          triggerLabel="How it works"
+        />
+      </div>
       {open ? (
         <>
           <p className="mt-3 rounded-md border border-border bg-muted p-3 text-sm">
@@ -37,6 +46,20 @@ export default async function FantasyRegisterPage({ searchParams }: { searchPara
             {status === "upcoming" && " It hasn't started, but you can make picks ahead."}
           </p>
           <OpenContestList contests={others} className="mt-3" />
+          <div className="mt-3 rounded-md border border-border bg-card p-3 text-xs leading-relaxed text-muted-foreground">
+            <p className="font-medium text-foreground">One free registration covers both games:</p>
+            <ul className="mt-1 space-y-1">
+              <li>
+                <span className="font-medium text-foreground">Fantasy Lineup:</span> {formatLineupSummary(season.config.lineup)}.
+              </li>
+              <li>
+                <span className="font-medium text-foreground">Pick&apos;em:</span> Predict final scores — winners decide standings, goal error breaks ties.
+              </li>
+              <li>
+                <span className="font-medium text-foreground">Weekly close:</span> {formatCloseSchedule(season.config.lock)}. No password needed.
+              </li>
+            </ul>
+          </div>
           <p className="mt-3 text-sm text-muted-foreground">
             Your Team Name is public. Your real name is only seen by admins.
           </p>

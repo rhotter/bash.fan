@@ -146,6 +146,25 @@ dialog::backdrop {
   overscroll-behavior: contain;
 }
 
+/* Smooth progressive-enhancement disclosure animation for native <details> FAQs while keeping
+   collapsed content findable via browser Find-in-Page (content-visibility: hidden, not display: none). */
+.fantasy-faq-details::details-content {
+  interpolate-size: allow-keywords;
+  overflow: clip;
+  contain: layout;
+}
+.fantasy-faq-details:not([open])::details-content {
+  block-size: 0;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .fantasy-faq-details::details-content {
+    transition: block-size, content-visibility, display;
+    transition-duration: 0.25s;
+    transition-timing-function: ease-in-out;
+    transition-behavior: allow-discrete;
+  }
+}
+
 
 /* Match the native iOS team badges without clipping the logo artwork. */
 .team-logo-badge {

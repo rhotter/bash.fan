@@ -2,6 +2,7 @@ import type { Metadata } from "next"
 import { notFound } from "next/navigation"
 import { IntentLink } from "@/components/intent-link"
 import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from "@/components/ui/breadcrumb"
+import { HowToSheet } from "@/components/fantasy/how-to-sheet"
 import { ManagerHistory } from "@/components/fantasy/manager-history"
 import { fantasyHref } from "@/lib/fantasy/view-state"
 import { parseManagerId } from "@/lib/fantasy/managers"
@@ -46,7 +47,14 @@ export default async function FantasyManagerPage(props: Params) {
             </BreadcrumbItem>
           </BreadcrumbList>
         </Breadcrumb>
-        <h1 className="mt-2 text-2xl font-bold tracking-tight">{data.teamName}</h1>
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+          <h1 className="text-2xl font-bold tracking-tight">{data.teamName}</h1>
+          <HowToSheet
+            config={data.config}
+            contest={data.multipleContests ? data.contest : undefined}
+            triggerLabel="How scoring works"
+          />
+        </div>
         <ManagerHistory history={data.history} pickem={data.pickemHistory} />
       </main>
     </div>

@@ -364,6 +364,7 @@ function buildWeekForm(manager: ManagerIdentity, { season, state, predictions }:
     week: { id: week.id, lockAt: week.lockAt.toISOString(), timeZone: season.config.lock.timeZone },
     noGames: weekGames(state, season, week.id).length === 0,
     slots: season.config.lineup,
+    config: season.config,
     players: state.players.map((player) => ({
       ...player,
       onBye: onBye.has(player.id),

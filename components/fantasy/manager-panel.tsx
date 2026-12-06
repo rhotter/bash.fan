@@ -1,7 +1,8 @@
 "use client"
 
 import { useRouter } from "next/navigation"
-import { useCallback } from "react"
+import { useCallback, useState } from "react"
+import { HowToSheet } from "@/components/fantasy/how-to-sheet"
 import { LineupFormPanel } from "@/components/fantasy/lineup-form"
 import { PredictionsFormPanel } from "@/components/fantasy/predictions-form"
 import { Predictions } from "@/components/fantasy/standings"
@@ -18,6 +19,7 @@ import type { LineupForm } from "@/lib/fantasy/lineups"
 /** The Manager Link page body: the shared Week overview, then one tab per task. */
 export function ManagerPanel({ form, token, managerId }: { form: LineupForm; token: string; managerId: number }) {
   const router = useRouter()
+  const [activeTab, setActiveTab] = useState<"lineup" | "predictions">("lineup")
   const { setLineupDirty, setPredictionsDirty, confirmLeave } = useUnsavedPicks()
   // Other Weeks' pages may be cached from before this save, and a save changes their uses left.
   const onSaved = () => router.refresh()
@@ -70,11 +72,19 @@ export function ManagerPanel({ form, token, managerId }: { form: LineupForm; tok
         </nav>
       )}
       {!form.noGames && <h2 className="text-lg font-semibold">Week of {weekLabel(form.week.id)}</h2>}
-      <Tabs defaultValue="lineup">
-        <TabsList>
-          <TabsTrigger value="lineup">Lineup</TabsTrigger>
-          <TabsTrigger value="predictions">Predictions</TabsTrigger>
-        </TabsList>
+      <Tabs value={activeTab} onValueChange={(value) => setActiveTab(value === "predictions" ? "predictions" : "lineup")}>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <TabsList>
+            <TabsTrigger value="lineup">Lineup</TabsTrigger>
+            <TabsTrigger value="predictions">Predictions</TabsTrigger>
+          </TabsList>
+          <HowToSheet
+            config={form.config}
+            defaultSection={activeTab === "predictions" ? "pickem" : "fantasy"}
+            triggerLabel={activeTab === "predictions" ? "How Pick'em works" : "How scoring works"}
+            openFullGuideInNewTab
+          />
+        </div>
         {/* Both stay mounted, so switching tabs keeps what's been typed. */}
         <TabsContent value="lineup" forceMount className="data-[state=inactive]:hidden">
           {/* Only here: Predictions list the same games themselves. */}
@@ -113,6 +123,7 @@ export function ManagerPanel({ form, token, managerId }: { form: LineupForm; tok
               overview={form.overview}
               saved={form.predictions}
               week={form.week}
+              config={form.config}
               token={token}
               onSaved={onSaved}
               onDirtyChange={setPredictionsDirty}

@@ -13,6 +13,7 @@ import { LineupFormPanel, SelectionSheet } from "@/components/fantasy/lineup-for
 import { PredictionsFormPanel } from "@/components/fantasy/predictions-form"
 import { Predictions } from "@/components/fantasy/standings"
 import type { LineupForm } from "@/lib/fantasy/lineups"
+import { DEFAULT_FANTASY_CONFIG } from "@/lib/fantasy/config"
 import type { SelectionOption } from "@/lib/fantasy/selection-options"
 import { FantasyStandingsView } from "@/components/fantasy/standings"
 import { FantasyOverviewPanel } from "@/components/admin/fantasy-overview"
@@ -144,6 +145,7 @@ describe("WeekOverviewPanel", () => {
 
 const pageData: FantasyPageData = {
   status: "active",
+  config: DEFAULT_FANTASY_CONFIG,
   contest: "regular",
   contests: ["regular"],
   otherOpenContests: [],
@@ -617,6 +619,10 @@ function formFixture(): LineupForm {
     weekIds: ["2026-11-07"],
     closed: false,
     slots: { skaters: 2, goalies: 1, skaterBackups: 1, goalieBackups: 0 },
+    config: {
+      ...DEFAULT_FANTASY_CONFIG,
+      lineup: { skaters: 2, goalies: 1, skaterBackups: 1, goalieBackups: 0 },
+    },
     players: [
       { id: 1, name: "Ada Lovelace", team: "Seals", teams: ["seals"], isGoalie: false, onBye: false, skaterUsesLeft: 2, goalieUsesLeft: null, goaliePointsPerGame: 1.5, skaterPointsPerGame: 4.5 },
       { id: 2, name: "Bo Jackson", team: "Yetis", teams: ["yetis"], isGoalie: false, onBye: false, skaterUsesLeft: 0, goalieUsesLeft: null, goaliePointsPerGame: 6, skaterPointsPerGame: 6 },

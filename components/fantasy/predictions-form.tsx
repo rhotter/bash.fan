@@ -1,12 +1,14 @@
 "use client"
 
 import { useEffect, useState, type ChangeEvent, type FormEvent, type MouseEvent } from "react"
+import { HowToSheet } from "@/components/fantasy/how-to-sheet"
 import { PickRow, pickedSide, SIDES, type Side } from "@/components/fantasy/pick-row"
 import { UnsavedBadge } from "@/components/fantasy/unsaved-badge"
 import { ByeTeams } from "@/components/fantasy/week-overview"
 import { Button } from "@/components/ui/button"
 import { saveRequest, type SaveTarget } from "@/components/fantasy/save-target"
 import { errorMessage, fetchApi, readApiJson } from "@/lib/api-errors"
+import type { FantasyConfig } from "@/lib/fantasy/config"
 import { isValidPrediction, MAX_PREDICTED_SCORE, type Prediction } from "@/lib/fantasy/pickem"
 import type { PredictionError } from "@/lib/fantasy/predictions"
 import type { WeekOverview } from "@/lib/fantasy/week"
@@ -88,6 +90,7 @@ export function PredictionsFormPanel({
   overview,
   saved,
   week,
+  config,
   onDirtyChange,
   onLeave,
   ...target
@@ -95,6 +98,7 @@ export function PredictionsFormPanel({
   overview: WeekOverview
   saved: Prediction[]
   week: { id: string }
+  config?: FantasyConfig
   /** Told whether there's something unsaved. Leaving the form counts as nothing unsaved. */
   onDirtyChange?: (dirty: boolean) => void
   /** Optional click guard when a link inside the form would navigate away. */
@@ -168,7 +172,19 @@ export function PredictionsFormPanel({
             <span className="font-medium text-foreground">Pick the winner of each game</span> by giving it the higher
             score. Winners decide the standings, and scores only break ties, favoring whoever is closest in total goals.
           </p>
-          <p>Leave both boxes empty to skip a game, with no penalty.</p>
+          <p className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+            <span>Leave both boxes empty to skip a game, with no penalty.</span>
+            {!isAdmin && (
+              <HowToSheet
+                config={config}
+                defaultSection="pickem"
+                triggerLabel="See tiebreaker example"
+                triggerVariant="link"
+                showIcon={false}
+                openFullGuideInNewTab
+              />
+            )}
+          </p>
           {!dirty && <p>{saved.length > 0 ? "Your saved Predictions are shown." : "Nothing saved for this Week yet."}</p>}
         </div>
 

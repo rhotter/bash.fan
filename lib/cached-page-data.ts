@@ -1,7 +1,6 @@
 import { cache } from "react"
 import { unstable_cache } from "next/cache"
-import { fetchFantasyManager } from "@/lib/fetch-fantasy"
-import { fetchFantasyStandings } from "@/lib/fetch-fantasy"
+import { fetchFantasyHowToData, fetchFantasyManager, fetchFantasyStandings } from "@/lib/fetch-fantasy"
 import { fetchTeamDetail } from "@/lib/fetch-team-detail"
 import { fetchPlayerStats } from "@/lib/fetch-player-stats"
 import { fetchTeamStats } from "@/lib/fetch-team-stats"
@@ -62,6 +61,12 @@ const fantasyManagerPageData = unstable_cache(fetchFantasyManager, ["fantasy-man
   tags: ["fantasy", "public-page-data"],
 })
 
+const fantasyHowToPageData = unstable_cache(fetchFantasyHowToData, ["fantasy-how-to-data-v1"], {
+  revalidate: 30,
+  tags: ["fantasy", "public-page-data"],
+})
+
+export const fetchFantasyHowToPageData = cache((contest?: string) => fantasyHowToPageData(contest))
 export const fetchFantasyManagerPageData = cache((managerId: number) => fantasyManagerPageData(managerId))
 export const fetchFantasyPageData = cache((contest?: string) => fantasyPageData(contest))
 export const fetchTeamPageData = cache((slug: string, season?: string) => teamPageData(slug, season ?? null))
