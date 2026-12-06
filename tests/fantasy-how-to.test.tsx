@@ -26,10 +26,11 @@ import type { LineupForm } from "@/lib/fantasy/lineups"
 import type { FantasyPageData } from "@/lib/fetch-fantasy"
 import type { WeekOverview } from "@/lib/fantasy/week"
 
+const mockedPathname = vi.hoisted(() => ({ value: "/fantasy" }))
 vi.mock("@/lib/db", () => ({ db: {}, schema: {}, rawSql: vi.fn() }))
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn(), refresh: vi.fn(), prefetch: vi.fn() }),
-  usePathname: () => "/fantasy",
+  usePathname: () => mockedPathname.value,
   useSearchParams: () => new URLSearchParams(),
 }))
 vi.mock("@/components/team-logo", () => ({ TeamLogo: ({ name }: { name: string }) => <span role="img" aria-label={name} /> }))
@@ -49,6 +50,8 @@ let root: Root
 const render = (node: ReactNode) => act(async () => root.render(node))
 
 beforeEach(() => {
+  mockedPathname.value = "/fantasy"
+  window.history.replaceState(null, "", "/fantasy")
   container = document.createElement("div")
   document.body.appendChild(container)
   root = createRoot(container)
@@ -286,6 +289,48 @@ describe("FantasyHowToPageView", () => {
     expect(container.textContent).toContain("Worked Pick'em tiebreaker example")
     expect(container.textContent).not.toMatch(/\block\b|\bdeadline\b/i)
     replace.mockRestore()
+  })
+
+  it("keeps Fantasy Lineup selected when switching from /fantasy/pickem/how-to as Next syncs usePathname", async () => {
+    mockedPathname.value = "/fantasy/pickem/how-to"
+    window.history.replaceState(null, "", "/fantasy/pickem/how-to")
+    const data = {
+      config: customConfig,
+      contest: "playoffs",
+      multipleContests: true,
+      registrationOpen: true,
+      hasLiveContest: true,
+    }
+    await render(<FantasyHowToPageView initialGame="pickem" data={data} />)
+    expect(container.querySelector("h1")?.textContent).toBe("How BASH Pick'em works")
+
+    // Clicking Fantasy Lineup updates the URL to /fantasy/how-to; simulate Next syncing replaceState into usePathname
+    // while the mount-time initialGame prop remains "pickem".
+    await clickRadixTab("Fantasy Lineup", container)
+    expect(window.location.pathname).toBe("/fantasy/how-to")
+    mockedPathname.value = window.location.pathname
+    await render(<FantasyHowToPageView initialGame="pickem" data={data} />)
+
+    expect(container.querySelector("h1")?.textContent).toBe("How BASH Fantasy works")
+    expect(document.title).toBe("How Fantasy Works")
+  })
+
+  it("preserves Pick'em when landing directly on /fantasy/how-to?tab=pickem", async () => {
+    mockedPathname.value = "/fantasy/how-to"
+    window.history.replaceState(null, "", "/fantasy/how-to?tab=pickem")
+    await render(
+      <FantasyHowToPageView
+        initialGame="pickem"
+        data={{
+          config: customConfig,
+          contest: null,
+          multipleContests: false,
+          registrationOpen: false,
+          hasLiveContest: false,
+        }}
+      />
+    )
+    expect(container.querySelector("h1")?.textContent).toBe("How BASH Pick'em works")
   })
 })
 

@@ -49,12 +49,17 @@ export function FantasyHowToPageView({
   const { config, contest, multipleContests, registrationOpen, hasLiveContest } = data
   const urlContest = multipleContests && contest ? contest : undefined
 
-  // Reconcile tab state with Next.js pathname after browser Back/Forward across
-  // /fantasy/how-to <-> /fantasy/pickem/how-to.
+  // Reconcile tab state with Next.js pathname after replaceState or browser Back/Forward across
+  // /fantasy/how-to <-> /fantasy/pickem/how-to without snapping back to a stale mount-time initialGame.
   useEffect(() => {
-    if (pathname === "/fantasy/pickem/how-to") setGame("pickem")
-    else if (pathname === "/fantasy/how-to") setGame(initialGame)
-  }, [pathname, initialGame])
+    if (pathname === "/fantasy/pickem/how-to") {
+      setGame("pickem")
+    } else if (pathname === "/fantasy/how-to") {
+      const params = new URLSearchParams(window.location.search)
+      const queryPickem = params.get("game") === "pickem" || params.get("tab") === "pickem"
+      setGame(queryPickem ? "pickem" : "fantasy")
+    }
+  }, [pathname])
 
   const standingsHref = fantasyHref({ tab: game, weekId: null, contest: urlContest })
   const registerHref = contest ? `/fantasy/register?contest=${encodeURIComponent(contest)}` : "/fantasy/register"
