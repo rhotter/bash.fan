@@ -1,5 +1,6 @@
 import { and, eq, inArray } from "drizzle-orm"
 import { db, schema } from "@/lib/db"
+import { DEFAULT_FANTASY_CONFIG } from "@/lib/fantasy/config"
 import {
   loadPublicManager,
   readSeasonGames,
@@ -14,7 +15,7 @@ import { computeMatchupStats } from "@/lib/fantasy/matchup-stats"
 import { buildPickemStandings } from "@/lib/fantasy/pickem"
 import { listCurrentFantasyContests, otherOpenContests, pickContest, type FantasySeason } from "@/lib/fantasy/season"
 import { buildStandings } from "@/lib/fantasy/standings"
-import { buildWeekOverview, openWeek, pickableWeeks, runStatus } from "@/lib/fantasy/week"
+import { buildWeekOverview, openWeek, pickableWeeks, runStatus, takesRegistrations } from "@/lib/fantasy/week"
 
 const { fantasyLineups, fantasyManagers, fantasyPredictions, playerSeasons, players, teams } = schema
 
@@ -128,6 +129,7 @@ export async function fetchFantasyStandings(contest?: string) {
   )
   return {
     status,
+    config,
     contest: season.contest,
     contests: allContests.map((c) => c.contest),
     otherOpenContests: otherOpenContests(allContests, season.contest, now),
@@ -194,7 +196,44 @@ export async function fetchFantasyManager(managerId: number) {
   const season = pickContest(contests, manager.contest)
   if (!season || season.seasonId !== manager.seasonId) return null
   const profile = await loadPublicManager(manager)
-  return profile ? { ...profile, contest: season.contest, multipleContests: contests.length > 1 } : null
+  return profile ? { ...profile, config: season.config, contest: season.contest, multipleContests: contests.length > 1 } : null
 }
 
 export type FantasyManagerPageData = NonNullable<Awaited<ReturnType<typeof fetchFantasyManager>>>
+
+/**
+ * Resolves live contest config & status for the standalone Fantasy / Pick'em How-To pages
+ * from a pre-fetched list of current-season contests (keeping caching zero-argument and immune
+ * to arbitrary `?contest=` keyspace amplification).
+ */
+export function resolveFantasyHowToData(allContests: FantasySeason[], contest?: string, now = new Date()) {
+  const season = pickContest(allContests, contest, now)
+  if (contest !== undefined && !season) return null
+  if (!season) {
+    return {
+      config: DEFAULT_FANTASY_CONFIG,
+      contest: null,
+      multipleContests: false,
+      registrationOpen: false,
+      hasLiveContest: false,
+    }
+  }
+  const status = runStatus(season.config, now)
+  return {
+    config: season.config,
+    contest: season.contest,
+    multipleContests: allContests.length > 1,
+    registrationOpen: takesRegistrations(status),
+    hasLiveContest: true,
+  }
+}
+
+/**
+ * Live contest config & status for the standalone Fantasy / Pick'em How-To pages.
+ * Falls back cleanly to standard BASH defaults when no contest is active; returns null
+ * only if the caller explicitly named a contest key that doesn't exist.
+ */
+export async function fetchFantasyHowToData(contest?: string) {
+  const allContests = await listCurrentFantasyContests()
+  return resolveFantasyHowToData(allContests, contest, new Date())
+}

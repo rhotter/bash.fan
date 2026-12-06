@@ -205,12 +205,16 @@ export function FantasyStandingsTable({
                     <span className="w-7 font-semibold">{rank}</span>
                     <span className="min-w-0 flex-1 truncate">
                       {/* Links by id, because Team Names can be renamed. */}
-                      <IntentLink href={`/fantasy/manager/${managerId}`} className="relative font-semibold hover:underline">
+                      <IntentLink href={`/fantasy/manager/${managerId}`} className="relative z-10 font-semibold hover:underline">
                         {teamName}
                       </IntentLink>
                     </span>
                     <span className="text-base font-bold">{points}</span>
-                    <ChevronDown aria-hidden className={cn("size-4 text-muted-foreground transition-transform", isOpen && "rotate-180")} />
+                    {/* pointer-events-none: rotate-180 creates a stacking context above the row button, which would otherwise swallow collapse clicks. */}
+                    <ChevronDown
+                      aria-hidden
+                      className={cn("pointer-events-none size-4 text-muted-foreground transition-transform", isOpen && "rotate-180")}
+                    />
                   </div>
                   {isOpen && (
                     <div className="px-2 pb-4 pt-1 sm:pl-11 sm:pr-8">
