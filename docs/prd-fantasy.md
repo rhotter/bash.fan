@@ -3,7 +3,7 @@
 > **Status**: Implemented, in beta testing (no nav link yet; reached by direct URL)
 > **Author**: BASH Development Team
 > **Created**: 2026-11-01
-> **Updated**: 2026-11-02
+> **Updated**: 2026-12-05
 > **Related**: [fantasy-cap-simulation.md](./fantasy-cap-simulation.md), [GLOSSARY.md](../GLOSSARY.md)
 
 Terms are defined in [`GLOSSARY.md`](../GLOSSARY.md). Prior art: the old Fantasy BASH site (scrape at `bash-scraper/scrapes/www.3rdbase.com/bash/fb`).
@@ -113,12 +113,14 @@ Skater and goalie slots are data, so the parked 8-slot format can be added later
 ### Public
 
 - `/fantasy`: a shared Week overview (games, Bye team, results), then Fantasy and Pick'em tabs with Weekly and season standings (opening on the season standings unless the URL names a Week, and switching to Weekly when a Week is picked). Fantasy standings are a table with one list to choose the season or a Week. Opening a row shows each Player's stats in columns, and in the season view picks which Week's to show. Pick'em standings are a table too: a Weekly row opens that Manager's Predictions, and season rows don't open. Nothing on a public page starts open. Lineups and Predictions are public after the Lock. Predictions are shown in the entry form's layout, away team first, with each game's final score, goals off, and the games skipped. The tab and Week are in the URL.
-- `/fantasy/manager/[id]`: one Manager's season totals and locked Weeks for both games, as tables in the standings' style. Never a Week that hasn't locked, or a real name.
-- Registration form. With no Contest named it picks one still taking people, by the same rule as the registration API. It says picks can be made ahead for a Contest that hasn't started, says when registration is closed, and links to any other Contest that's open to join.
+- `/fantasy/manager/[id]`: one Manager's season totals and locked Weeks for both games, as tables in the standings' style, plus a `"How scoring works"` rules overlay trigger. Never a Week that hasn't locked, or a real name.
+- `/fantasy/how-to` (and `?tab=pickem` / `?game=pickem`, `?contest=<key>`) & `/fantasy/pickem/how-to` (and `?contest=<key>`): standalone, config-driven "How It Works" guides for Fantasy Lineups and Pick'em. Show live Contest settings (slots, closing time, usage caps, game types), a 3-step weekly loop, live scoring tables, worked Skater/Goalie/Pick'em tiebreaker examples derived from the current config, Backup/Sub/Bye/trade rules, schedule & privacy details, and a searchable native `<details>` FAQ. Fall back to standard BASH defaults when no Contest is active; return 404 for invalid/unknown `?contest=` keys; inherit `noindex` from `app/fantasy/layout.tsx`.
+- In-context rules overlay (`HowToSheet`): responsive bottom sheet (mobile) / right drawer (desktop) with `Fantasy`, `Pick'em`, and `FAQ` tabs triggered from `/fantasy` (header + inline), `/fantasy/register`, `/fantasy/manager/[id]`, and `/fantasy/m/[token]` (defaulting to whichever game tab is active). On `/fantasy/m/[token]`, outbound links inside the overlay (full guide and Playoff Odds) preserve `?contest=` and open in a new tab (`noopener noreferrer`) so Managers never lose unsaved picks.
+- Registration form (`/fantasy/register`): with no Contest named it picks one still taking people, by the same rule as the registration API. Includes a compact 2-game quick-start summary and `"How it works"` overlay trigger, says picks can be made ahead for a Contest that hasn't started, says when registration is closed, and links to any other Contest that's open to join.
 - `/fantasy` also lists any other Contest that's open to join, with a Join link.
 - With more than one Contest enabled, `/fantasy` and the registration form always name the Contest in the URL (`?contest=<key>`).
-- Manager Link page: the season totals with a link to the Manager's public page, a Week picker (`?week=`) over every Week with games, and Lineup and Predictions tabs. An open Week shows the forms, with its close time and a countdown beside the Team Name. A closed Week is read only, with its results. With no Week in the URL, the page stays on the Week that just closed through Sunday, and from Monday opens on the next Week with games that can be picked, or else the latest. The Week overview sits on the Lineup tab, as Predictions list the same games. Lineups and Predictions save separately.
-- Player picker: searchable, grouped by Week game then team, showing uses left and Fantasy points per game this season. Players with no uses left are visible but disabled.
+- Manager Link page (`/fantasy/m/[token]`): the season totals with a link to the Manager's public page, a Week picker (`?week=`) over every Week with games, and Lineup and Predictions tabs with a context-aware `"How scoring works"` / `"How Pick'em works"` overlay trigger. An open Week shows the forms, with its close time and a countdown beside the Team Name. On the Lineup form, **Skaters** and **Goalie** section headings include hover/tap `?` scoring reminder tooltips showing live Contest weights (the Goalie section and tooltip are omitted when `goalies === 0`), and the `"Scoring & Backup rules"` link stays visible while editing. A closed Week is read only, with its results. With no Week in the URL, the page stays on the Week that just closed through Sunday, and from Monday opens on the next Week with games that can be picked, or else the latest. The Week overview sits on the Lineup tab, as Predictions list the same games. Lineups and Predictions save separately.
+- Player picker (`SelectionSheet`): searchable, grouped by Week game then collapsible team cards (showing team logo, eligible Player count, uses left, and Fantasy points per game this season), plus a `"Collapse all"` / `"Expand all"` toggle beside search. Players with no uses left are visible but disabled. Searching automatically expands matching teams (and disables collapse toggles until search is cleared).
 
 ### Admin
 
@@ -148,8 +150,9 @@ Unit tests in vitest cover:
 - Provisional Weeks
 - Pick'em ranking, skipped games and void games
 - Lock and Week boundaries
+- How-To guide helpers, worked examples cross-checked against `scoreWeek()` / `scorePickem()` / `rankPickem()`, zero-"lock"/zero-"deadline" copy checks, in-context `HowToSheet` overlays, collapsible team picker, lineup scoring tooltips, and standings row expand/collapse
 
-Route tests cover rejected writes after the Lock, invalid tokens, cap violations, and real names never appearing in public responses.
+Route tests cover rejected writes after the Lock, invalid tokens, cap violations, `/fantasy/how-to` & `/fantasy/pickem/how-to` config loading/404 handling, and real names never appearing in public responses.
 
 ## Out of scope
 
