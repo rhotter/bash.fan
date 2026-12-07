@@ -345,6 +345,24 @@ export const gameTimingEvents = pgTable("game_timing_events", {
   index("idx_game_timing_events_capture").on(t.gameId, t.capturedAt),
 ])
 
+// Short-lived diagnostic metadata only. Do not expose it through public game reads.
+export const scorekeeperSessionAudit = pgTable("scorekeeper_session_audit", {
+  gameId: text("game_id").notNull().references(() => games.id, { onDelete: "cascade" }),
+  sessionId: uuid("session_id").notNull(),
+  mutationId: uuid("mutation_id").notNull(),
+  operation: text("operation").notNull(),
+  outcome: text("outcome").notNull(),
+  expectedRevision: bigint("expected_revision", { mode: "number" }),
+  savedRevision: bigint("saved_revision", { mode: "number" }),
+  recordedAt: timestamp("recorded_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  primaryKey({ columns: [t.gameId, t.sessionId, t.mutationId, t.operation, t.outcome] }),
+  index("idx_scorekeeper_session_audit_game_recorded").on(t.gameId, t.recordedAt),
+  index("idx_scorekeeper_session_audit_expiry").on(t.recordedAt),
+  check("scorekeeper_session_audit_operation", sql`${t.operation} IN ('save', 'finalize')`),
+  check("scorekeeper_session_audit_outcome", sql`${t.outcome} IN ('accepted', 'conflict')`),
+])
+
 // ─── Auth (NextAuth Drizzle Adapter) ────────────────────────────────────────
 // Tables: users, accounts, sessions, verification_tokens — match the
 // adapter's expected shape exactly. See https://authjs.dev/reference/adapter/drizzle.

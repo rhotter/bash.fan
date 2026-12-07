@@ -1,4 +1,5 @@
 import { after } from "next/server"
+import { auditScorekeeperAttempt } from "@/lib/scorekeeper-audit"
 import { revalidatePlayoffOdds } from "@/lib/revalidate-playoff-odds"
 import { dispatchSportsUpdates } from "@/lib/push/sports-updates"
 import { insertGameTimingSql, validateGameTiming } from "@/lib/scorekeeper-timing-db"
@@ -21,6 +22,16 @@ export async function POST(
   const { id } = await params
   const authError = await authorizeScorekeeper(request, id)
   if (authError) return authError
+  const response = await finalizeGame(request, id)
+  if (response.ok || response.status === 409) {
+    const revision = request.headers.get("x-state-revision")
+    // Finalization responses can be left untouched; the accepted revision is optional here.
+    auditScorekeeperAttempt({ gameId: id, sessionId: request.headers.get("x-scorekeeper-session"), mutationId: request.headers.get("x-mutation-id"), expectedRevision: revision === null ? null : Number(revision), savedRevision: null, operation: "finalize", outcome: response.ok ? "accepted" : "conflict" })
+  }
+  return response
+}
+
+async function finalizeGame(request: Request, id: string) {
   let acceptedState: LiveGameState | null = null
   let claimAttempted = false
 

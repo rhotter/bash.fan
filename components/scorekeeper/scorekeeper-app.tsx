@@ -948,7 +948,7 @@ export function ScorekeeperApp({
 
       const res = await fetch(`/api/bash/scorekeeper/${gameId}/finalize`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", "x-pin": pin, "x-state-updated-at": String(snapshot.updatedAt), "x-state-revision": String(retryingSavedState ? snapshot.revision ?? 0 : syncRef.current?.getRevision() ?? snapshot.revision ?? 0) },
+        headers: { "Content-Type": "application/json", "x-pin": pin, "x-state-updated-at": String(snapshot.updatedAt), "x-state-revision": String(retryingSavedState ? snapshot.revision ?? 0 : syncRef.current?.getRevision() ?? snapshot.revision ?? 0), ...(syncRef.current ? { "x-scorekeeper-session": syncRef.current.getSessionId(), "x-mutation-id": crypto.randomUUID() } : {}) },
         ...(expectedState && !retryingSavedState ? { body: JSON.stringify({ expectedState: withoutGameTiming(expectedState), state: syncRef.current?.prepareState(snapshot) ?? snapshot }) } : {}),
       })
       receivedResponse = true
