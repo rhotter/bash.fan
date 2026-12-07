@@ -12,6 +12,7 @@ export interface SyncRequest {
   state: LiveGameState
   expectedRevision: number
   mutationId: string
+  scorekeeperSessionId?: string
 }
 
 export function saveToLocalStorage(gameId: string, state: LiveGameState, expectedState?: LiveGameState | null, syncRequest?: SyncRequest | null, pendingSync = false) {
@@ -51,6 +52,8 @@ export function clearLocalStorage(gameId: string) {
 export type SyncStatus = "synced" | "syncing" | "pending" | "offline" | "error"
 
 export function createSyncManager(gameId: string, pin: string, initialState?: LiveGameState, recovery?: SyncRequest) {
+  // Scope one opaque ID to this game editor. Keep an outstanding request's ID across retries.
+  const sessionId = crypto.randomUUID()
   let revision = initialState?.revision ?? 0
   // Retain the exact request until acknowledged: the server may have committed
   // even if its response was lost. New edits wait behind its idempotent retry.
@@ -84,7 +87,7 @@ export function createSyncManager(gameId: string, pin: string, initialState?: Li
   }
 
   function makeRequest(state: LiveGameState): SyncRequest {
-    return { state: prepareState(state), expectedRevision: revision, mutationId: crypto.randomUUID() }
+    return { state: prepareState(state), expectedRevision: revision, mutationId: crypto.randomUUID(), scorekeeperSessionId: sessionId }
   }
 
   async function doSync(write: SyncRequest): Promise<boolean> {
@@ -186,5 +189,5 @@ export function createSyncManager(gameId: string, pin: string, initialState?: Li
     if (retryTimer) clearTimeout(retryTimer)
   }
 
-  return { getRevision: () => revision, setRevisionListener: (listener: (revision: number) => void) => { onRevision = listener }, prepareState, scheduleSync, sendBeacon, setStatusListener, destroy, flush, getLastSyncedUpdatedAt: () => lastSyncedUpdatedAt, getLastError: () => lastError, isOffline: () => networkFailure, canAutoRetry: () => lastError == null || shouldRetry }
+  return { getSessionId: () => sessionId, getRevision: () => revision, setRevisionListener: (listener: (revision: number) => void) => { onRevision = listener }, prepareState, scheduleSync, sendBeacon, setStatusListener, destroy, flush, getLastSyncedUpdatedAt: () => lastSyncedUpdatedAt, getLastError: () => lastError, isOffline: () => networkFailure, canAutoRetry: () => lastError == null || shouldRetry }
 }

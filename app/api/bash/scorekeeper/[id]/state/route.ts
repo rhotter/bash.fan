@@ -1,4 +1,5 @@
 import { after } from "next/server"
+import { auditScorekeeperAttempt } from "@/lib/scorekeeper-audit"
 import { dispatchSportsUpdates } from "@/lib/push/sports-updates"
 import { saveLiveStateSql, validateGameTiming } from "@/lib/scorekeeper-timing-db"
 import { NextResponse } from "next/server"
@@ -43,11 +44,18 @@ export async function PUT(
       return NextResponse.json({ error: "Game not found" }, { status: 404 })
     }
 
+    const expectedRevision = body.expectedRevision ?? Number(request.headers.get("x-state-revision") ?? NaN)
+    const mutationId = body.mutationId ?? request.headers.get("x-mutation-id")
+    const record = (outcome: "accepted" | "conflict", savedRevision: number | null = null) =>
+      auditScorekeeperAttempt({ gameId: id, sessionId: body.state ? body.scorekeeperSessionId : undefined, mutationId, expectedRevision, savedRevision, operation: "save", outcome })
+
     if (gameRows[0].isForfeit) {
+      record("conflict")
       return NextResponse.json({ error: "Forfeited games cannot be edited from live scoring" }, { status: 409 })
     }
 
     if (gameRows[0].status === "final") {
+      record("conflict")
       return NextResponse.json({ error: "Use shot-only correction or validated finalization to edit a completed game." }, { status: 409 })
     }
 
@@ -69,8 +77,6 @@ export async function PUT(
       else if (awaySOGoals > homeSOGoals) awayScore++
     }
 
-    const expectedRevision = body.expectedRevision ?? Number(request.headers.get("x-state-revision") ?? NaN)
-    const mutationId = body.mutationId ?? request.headers.get("x-mutation-id")
     if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0 || expectedRevision >= Number.MAX_SAFE_INTEGER ||
       typeof mutationId !== "string" || !/^[0-9a-f-]{36}$/i.test(mutationId)) {
       return NextResponse.json({ error: "This scorekeeper needs to reload before saving. Your local draft is preserved." }, { status: 409 })
@@ -81,9 +87,11 @@ export async function PUT(
     // The snapshot, timing journal, and public score commit together. Device
     // timestamps never determine whether an editor may replace a saved revision.
     const savedRows = await rawSql(saveLiveStateSql(id, state, expectedRevision, mutationId, { home: homeScore, away: awayScore }))
-    if (!savedRows.length) return NextResponse.json({ error: "Another editor saved this game. Your draft is preserved on this device. Reload the saved game before making further edits." }, { status: 409 })
+    const savedRevision = savedRows.length ? Number(savedRows[0].revision) : null
+    record(savedRevision === null ? "conflict" : "accepted", savedRevision)
+    if (savedRevision === null) return NextResponse.json({ error: "Another editor saved this game. Your draft is preserved on this device. Reload the saved game before making further edits." }, { status: 409 })
     after(() => dispatchSportsUpdates().catch((error: unknown) => console.error("Game alert dispatch failed", error)))
-    return NextResponse.json({ ok: true, revision: Number(savedRows[0].revision), timingAckIds: state.timing?.entries.map(e => e.id) ?? [] })
+    return NextResponse.json({ ok: true, revision: savedRevision, timingAckIds: state.timing?.entries.map(e => e.id) ?? [] })
   } catch (error) {
     console.error("Failed to update live state:", error)
     return NextResponse.json({ error: "Failed to update state" }, { status: 500 })

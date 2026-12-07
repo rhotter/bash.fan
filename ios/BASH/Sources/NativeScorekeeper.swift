@@ -47,6 +47,7 @@ private struct ScoringMutation: Codable {
     let id: String
     let state: ScoringState
     var expected: ScoringState
+    let sessionId: String?
 }
 private struct ScoringDraft: Codable {
     let state: ScoringState
@@ -76,6 +77,7 @@ private struct ScoringDraft: Codable {
     @Published private(set) var pendingFinalize = false
     private var scheduledSync: Task<Void, Never>?
     private var syncTask: Task<Bool, Never>?
+    private let scorekeeperSessionId = UUID().uuidString
     private var pending: ScoringMutation?
     private var retries = 0
     private var syncActive = true
@@ -299,12 +301,13 @@ private struct ScoringDraft: Codable {
                 retry.expected = remote
                 mutation = retry
             } else {
-                mutation = ScoringMutation(id: UUID().uuidString, state: state, expected: expected)
+                mutation = ScoringMutation(id: UUID().uuidString, state: state, expected: expected, sessionId: scorekeeperSessionId)
             }
             pending = mutation; persist()
             let reply = try await request("state", method: "PUT", body: [
                 "state": .object(mutation.state), "expectedState": .object(mutation.expected),
-                "expectedRevision": mutation.expected["revision"] ?? .int(0), "mutationId": .string(mutation.id)
+                "expectedRevision": mutation.expected["revision"] ?? .int(0), "mutationId": .string(mutation.id),
+                "scorekeeperSessionId": .string(mutation.sessionId ?? scorekeeperSessionId)
             ])
             var acknowledged = mutation.state
             if let revision = reply["revision"] {
@@ -353,10 +356,16 @@ private struct ScoringDraft: Codable {
         }
         do {
             if !preview {
+                var headers = [
+                    "x-scorekeeper-session": scorekeeperSessionId,
+                    "x-mutation-id": UUID().uuidString,
+                    "x-state-revision": String(Int((final ? expected : state)["revision"]?.number ?? 0))
+                ]
                 if final {
-                    _ = try await request("finalize", method: "POST", body: ["state": .object(state), "expectedState": .object(expected)])
+                    _ = try await request("finalize", method: "POST", body: ["state": .object(state), "expectedState": .object(expected)], headers: headers)
                 } else {
-                    _ = try await request("finalize", method: "POST", headers: ["x-state-updated-at": String(Int(state["updatedAt"]?.number ?? 0)), "x-state-revision": String(Int(state["revision"]?.number ?? 0))])
+                    headers["x-state-updated-at"] = String(Int(state["updatedAt"]?.number ?? 0))
+                    _ = try await request("finalize", method: "POST", headers: headers)
                 }
             }
             payload?.status = "final"; dirty = false; editingFinal = false; error = nil; expected = state
