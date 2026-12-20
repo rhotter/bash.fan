@@ -689,6 +689,28 @@ private struct ScoringDraft: Codable {
     }
 }
 
+// Only the floating clock controls use Liquid Glass. The timers are read-only content.
+private extension View {
+    @ViewBuilder func clockControlSurface<S: Shape>(_ shape: S, tint: Color? = nil) -> some View {
+        if #available(iOS 26.0, macOS 26.0, *) {
+            glassEffect(.regular.tint(tint).interactive(), in: shape)
+        } else if let tint {
+            background(tint, in: shape)
+        } else {
+            background(.regularMaterial, in: shape)
+                .overlay(shape.stroke(Color.secondary.opacity(0.35), lineWidth: 1))
+        }
+    }
+
+    func timerCard(_ color: Color) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+        return self
+            .padding(.horizontal, 10).padding(.vertical, 8)
+            .background(.background, in: shape)
+            .overlay(shape.strokeBorder(color.opacity(0.65), lineWidth: 1.5))
+    }
+}
+
 struct ScorekeeperScreen: View {
     @StateObject private var model: NativeScorekeeper
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -978,8 +1000,7 @@ struct ScorekeeperScreen: View {
                                 }
                                 .padding(.horizontal, 6).padding(.vertical, 5)
                                 .frame(maxWidth: .infinity)
-                                .background(Color.blue.opacity(0.07), in: RoundedRectangle(cornerRadius: 14))
-                                .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Color.blue.opacity(0.3)))
+                                .clockControlSurface(RoundedRectangle(cornerRadius: 20, style: .continuous))
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain).disabled(!model.editable)
@@ -998,13 +1019,16 @@ struct ScorekeeperScreen: View {
                     Label(model.running ? "Pause" : "Start clock", systemImage: model.running ? "pause.fill" : "play.fill")
                         .font(.title3.bold()).foregroundStyle(.white)
                         .frame(maxWidth: .infinity, minHeight: 58)
-                        .background(model.running ? Color(red: 0.76, green: 0.18, blue: 0.17)
-                                    : Color(red: 0.015, green: 0.49, blue: 0.29), in: RoundedRectangle(cornerRadius: 16))
+                        .clockControlSurface(Capsule(), tint: model.running
+                            ? Color(red: 0.76, green: 0.18, blue: 0.17)
+                            : Color(red: 0.015, green: 0.49, blue: 0.29))
                         .contentShape(Rectangle())
                 }.buttonStyle(.plain)
             }
             if !finishing { timeoutCountdown; activePenalties }
-        }.padding(.horizontal, 16).padding(.vertical, 8)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, 16).padding(.vertical, 8)
     }
     private var shootoutAttempts: Int {
         let shootout = model.state["shootout"]?.object ?? [:]
@@ -1016,20 +1040,20 @@ struct ScorekeeperScreen: View {
                 let remaining = 60 - Int(context.date.timeIntervalSince(timeout.started))
                 if remaining > 0 {
                     HStack(spacing: 10) {
-                        Text(NativeScorekeeper.time(remaining)).font(.system(.title3, design: .rounded, weight: .bold)).monospacedDigit()
-                            .frame(minWidth: 48, alignment: .leading)
-                        TeamLogo(slug: model.slug(timeout.home), size: 24)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text("Timeout").font(.subheadline.weight(.medium))
-                            Text(model.team(timeout.home)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        timerReadout("Timeout", seconds: remaining, color: .blue)
+                        TeamLogo(slug: model.slug(timeout.home), size: 26)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(model.team(timeout.home)).font(.subheadline.bold()).lineLimit(1)
+                            Text("Clock paused").font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer(minLength: 0)
-                        Button { model.activeTimeout = nil } label: { Image(systemName: "xmark.circle.fill").font(.title3).symbolRenderingMode(.hierarchical) }
-                            .buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("Dismiss timeout timer")
+                        Button { model.activeTimeout = nil } label: {
+                            Image(systemName: "xmark.circle.fill").font(.title2).symbolRenderingMode(.hierarchical)
+                                .frame(width: 44, height: 44).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("Dismiss timeout timer")
                     }
-                    .padding(.horizontal, 12).padding(.vertical, 8)
-                    .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
-                    .padding(.top, 4)
+                    .timerCard(.blue)
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("activeTimeout")
                 } else {
@@ -1052,32 +1076,45 @@ struct ScorekeeperScreen: View {
                         Button("All \(active.count) active penalties") { sheet = Editor(.penalties) }
                             .font(.footnote)
                     }
-                }.padding(.top, 4)
-            }
-        }
-    }
-    private func penaltyRow(_ item: ActivePenalty) -> some View {
-        let penalty = item.penalty
-        return HStack(spacing: 10) {
-            Text(NativeScorekeeper.time(item.remaining)).font(.system(.title3, design: .rounded, weight: .bold)).monospacedDigit()
-                .frame(minWidth: 48, alignment: .leading)
-            TeamLogo(slug: penalty["team"]?.text, size: 24)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(model.name(Int(penalty["playerId"]?.number ?? 0))).font(.subheadline.weight(.medium)).lineLimit(1)
-                Text("\(penalty["infraction"]?.text ?? "Penalty") · \(Int(penalty["minutes"]?.number ?? 0)) min").font(.caption).foregroundStyle(.secondary).lineLimit(1)
-            }
-            Spacer(minLength: 0)
-            if let release = item.releaseClock {
-                VStack(alignment: .trailing) {
-                    Text("Out at").font(.caption2).foregroundStyle(.secondary)
-                    Text(NativeScorekeeper.time(release)).font(.subheadline.monospacedDigit())
                 }
             }
         }
-        .padding(.horizontal, 12).padding(.vertical, 8)
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
+    }
+    private func timerReadout(_ title: String, seconds: Int, color: Color) -> some View {
+        VStack(spacing: 0) {
+            Text(title).font(.caption2.weight(.semibold))
+            Text(NativeScorekeeper.time(seconds))
+                .font(.system(.title3, design: .rounded, weight: .bold)).monospacedDigit()
+        }
+        .frame(minWidth: 72, minHeight: 46)
+        .background(color.opacity(0.15), in: RoundedRectangle(cornerRadius: 11))
+    }
+
+    private func penaltyRow(_ item: ActivePenalty) -> some View {
+        let penalty = item.penalty
+        let name = model.name(Int(penalty["playerId"]?.number ?? 0))
+        let infraction = penalty["infraction"]?.text ?? "Penalty"
+        let team = model.team(penalty["team"]?.text == model.slug(true))
+        return HStack(spacing: 9) {
+            timerReadout("Penalty", seconds: item.remaining, color: .orange)
+            TeamLogo(slug: penalty["team"]?.text, size: 26)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(name).font(.subheadline.bold()).lineLimit(1)
+                Text("\(infraction) · \(Int(penalty["minutes"]?.number ?? 0)) min")
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            }
+            Spacer(minLength: 0)
+            if let release = item.releaseClock {
+                VStack(alignment: .trailing, spacing: 1) {
+                    Text("Out at").font(.caption2.weight(.medium)).foregroundStyle(.secondary)
+                    Text(NativeScorekeeper.time(release)).font(.headline.monospacedDigit())
+                }.fixedSize()
+            }
+        }
+        .timerCard(.orange)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(model.name(Int(penalty["playerId"]?.number ?? 0))), \(penalty["infraction"]?.text ?? "penalty"), \(item.remaining / 60) minutes \(item.remaining % 60) seconds left")
+        .accessibilityLabel("\(team), \(name), \(infraction), \(item.remaining / 60) minutes \(item.remaining % 60) seconds left")
+        .accessibilityValue(item.releaseClock.map { "Out at \(NativeScorekeeper.time($0))" } ?? "")
         .accessibilityIdentifier("activePenalty")
     }
     private func teamScore(_ home: Bool) -> some View {
@@ -1085,13 +1122,18 @@ struct ScorekeeperScreen: View {
             TeamLogo(slug: model.slug(home), size: 34)
             Text(model.team(home)).font(.caption.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.7)
             Text("\(model.score(home))").font(.title.bold()).monospacedDigit()
-            TimelineView(.periodic(from: .now, by: 1)) { context in
-                // Both columns reserve the badge's height during a power play so the teams stay level.
-                if !finishing, let advantage = model.powerPlayHome(at: context.date) {
-                    Text("Power play").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
-                        .padding(.horizontal, 8).padding(.vertical, 2).background(.quaternary, in: Capsule())
-                        .opacity(advantage == home ? 1 : 0).accessibilityHidden(advantage != home)
-                        .accessibilityIdentifier(home ? "homePowerPlay" : "awayPowerPlay")
+            if !finishing && !model.isShootout {
+                // Same one-line slot at every strength so the clock never moves.
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    let advantage = model.powerPlayHome(at: context.date) == home
+                    let total = model.ids(home ? "homeShots" : "awayShots").reduce(0, +)
+                    Text(advantage ? "Power play" : "\(total) shots")
+                        .font(.caption2.weight(.semibold)).monospacedDigit()
+                        .lineLimit(1).minimumScaleFactor(0.7)
+                        .foregroundStyle(advantage ? Color.primary : Color.secondary)
+                        .frame(maxWidth: .infinity).padding(.vertical, 3)
+                        .background(advantage ? Color.orange.opacity(0.22) : .clear, in: Capsule())
+                        .accessibilityIdentifier((home ? "home" : "away") + (advantage ? "PowerPlay" : "ShotTotal"))
                 }
             }
         }.frame(maxWidth: .infinity)
@@ -1142,7 +1184,7 @@ struct ScorekeeperScreen: View {
                             .foregroundStyle(left > 0 ? Color.primary : Color.secondary)
                     }
                     .frame(maxWidth: .infinity, minHeight: 46)
-                    .background(Color.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 11))
+                    .background(Color.secondary.opacity(0.1), in: Capsule())
                     .contentShape(Rectangle())
                 }
                 .disabled(model.activeTimeout != nil || left == 0)
@@ -1158,8 +1200,8 @@ struct ScorekeeperScreen: View {
         .buttonStyle(.plain)
         .padding(8)
         .frame(maxWidth: .infinity)
-        .background(.background, in: RoundedRectangle(cornerRadius: 18))
-        .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(.quaternary))
+        .background(.background, in: RoundedRectangle(cornerRadius: 28))
+        .overlay(RoundedRectangle(cornerRadius: 28).strokeBorder(.quaternary))
     }
 
     private func actionLabel(_ title: String, icon: String, primary: Bool = false) -> some View {
@@ -1171,7 +1213,7 @@ struct ScorekeeperScreen: View {
         .lineLimit(1).minimumScaleFactor(0.75)
         .frame(maxWidth: .infinity, minHeight: 44)
         .foregroundStyle(primary ? Color.white : Color.primary)
-        .background(primary ? LeagueStyle.orange : Color.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 11))
+        .background(primary ? LeagueStyle.orange : Color.secondary.opacity(0.1), in: Capsule())
         .contentShape(Rectangle())
     }
 

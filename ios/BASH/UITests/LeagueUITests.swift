@@ -362,6 +362,7 @@ final class LeagueUITests: XCTestCase {
         app.buttons["awayShot"].tap()
         XCTAssertTrue(app.buttons["editHomeShots"].label == "Landsharks, 5 shots")
         XCTAssertTrue(app.buttons["editAwayShots"].label == "Seals, 4 shots")
+        let clockY = app.buttons["Start clock"].frame.midY
         capture("Shots for both teams")
 
         XCTAssertEqual(app.segmentedControls.count, 0)
@@ -382,13 +383,21 @@ final class LeagueUITests: XCTestCase {
         app.buttons["Roughing"].tap()
         app.buttons["saveScoringEvent"].tap()
         XCTAssertTrue(app.descendants(matching: .any)["activePenalty"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["homePowerPlay"].waitForExistence(timeout: 3))
+        XCTAssertEqual(app.buttons["Start clock"].frame.midY, clockY, accuracy: 1)
         capture("Penalty countdown and release clock")
         app.buttons["Start clock"].tap()
+        XCTAssertTrue(app.buttons["Pause"].waitForExistence(timeout: 3))
+        XCTAssertEqual(app.buttons["Pause"].frame.midY, clockY, accuracy: 1)
         app.buttons["recordHomeTimeout"].tap()
         XCTAssertTrue(app.descendants(matching: .any)["activeTimeout"].waitForExistence(timeout: 3))
         XCTAssertTrue(app.buttons["Start clock"].exists)
         XCTAssertFalse(app.buttons["recordTimeout"].isEnabled)
+        XCTAssertEqual(app.buttons["Start clock"].frame.midY, clockY, accuracy: 1)
         capture("Timeout pauses play")
+        app.buttons["Start clock"].tap()
+        XCTAssertTrue(app.buttons["Pause"].waitForExistence(timeout: 3))
+        XCTAssertEqual(app.buttons["Pause"].frame.midY, clockY, accuracy: 1)
     }
 
     @MainActor func testClockAndShotEditorsAndPanelAlignment() {
