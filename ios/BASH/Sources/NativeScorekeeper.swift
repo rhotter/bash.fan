@@ -81,6 +81,12 @@ private struct ScoringDraft: Codable {
     private var retries = 0
     private var syncActive = true
     var period: Int { Int(state["period"]?.number ?? 0) }
+    var isShootout: Bool { period == 5 && payload?.isPlayoff == false }
+    var periodTitle: String {
+        if isShootout { return "Shootout" }
+        if period >= 4 { return period == 4 ? "Overtime" : "Overtime \(period - 3)" }
+        return period == 0 ? "Pre-game" : "Period \(period)"
+    }
     var periodLength: Int { period == 4 && payload?.isPlayoff != true ? 300 : payload?.periodLength ?? 1200 }
     var running: Bool { state["clockRunning"]?.flag == true }
     var final: Bool { payload?.status == "final" }
@@ -113,7 +119,7 @@ private struct ScoringDraft: Codable {
     func list(_ key: String) -> [ScoringState] { state[key]?.array.map(\.object) ?? [] }
     /// Penalties currently being served, soonest release first. Misconducts (10 min) are not timed here.
     func activePenalties(at date: Date = .now) -> [ActivePenalty] {
-        guard period > 0, period < 5 else { return [] }
+        guard period > 0, !isShootout else { return [] }
         let regulation = payload?.periodLength ?? 1200, overtime = payload?.isPlayoff == true ? regulation : 300
         let currentClock = clock(at: date)
         let now = Self.elapsed(period: period, clockSeconds: currentClock, regulation: regulation, overtime: overtime)
@@ -148,7 +154,7 @@ private struct ScoringDraft: Codable {
     }
     func ids(_ key: String) -> [Int] { state[key]?.array.map { Int($0.number) } ?? [] }
     func score(_ home: Bool) -> Int {
-        let goals = list("goals").filter { $0["team"]?.text == slug(home) && ($0["period"]?.number ?? 0) <= 4 }.count
+        let goals = list("goals").filter { $0["team"]?.text == slug(home) && (payload?.isPlayoff == true || ($0["period"]?.number ?? 0) <= 4) }.count
         let shootout = state["shootout"]?.object ?? [:]
         let own = shootout[home ? "homeAttempts" : "awayAttempts"]?.array.filter { $0.object["scored"]?.flag == true }.count ?? 0
         let other = shootout[home ? "awayAttempts" : "homeAttempts"]?.array.filter { $0.object["scored"]?.flag == true }.count ?? 0
@@ -409,7 +415,7 @@ private struct ScoringDraft: Codable {
         }
     }
     func callTimeout(home: Bool, at date: Date = .now) {
-        guard editable, (1...4).contains(period) else { return }
+        guard editable, period > 0, !isShootout else { return }
         if let activeTimeout, date.timeIntervalSince(activeTimeout.started) < 60 { return }
         let id = UUID().uuidString
         let seconds = clock(at: date)
@@ -426,6 +432,20 @@ private struct ScoringDraft: Codable {
             state[key] = .int(Int(state[key]?.number ?? 0) + 1)
         }
         activeTimeout = (id, home, date)
+    }
+    func recordAttempt(home: Bool, player: Int, scored: Bool) {
+        guard isShootout, player > 0 else { return }
+        change("shootout") { state in
+            state["period"] = .int(5); state["clockRunning"] = .bool(false); state["clockStartedAt"] = .null
+            var shootout = state["shootout"]?.object ?? [:]
+            let opponent = home ? "awayAttempts" : "homeAttempts"
+            if shootout[opponent] == nil { shootout[opponent] = .array([]) }
+            let key = home ? "homeAttempts" : "awayAttempts"
+            var attempts = shootout[key]?.array ?? []
+            attempts.append(.object(["playerId": .int(player), "scored": .bool(scored)]))
+            shootout[key] = .array(attempts)
+            state["shootout"] = .object(shootout)
+        }
     }
     func shot(_ home: Bool, delta: Int) {
         let key = home ? "homeShots" : "awayShots"
@@ -494,13 +514,24 @@ private struct ScoringDraft: Codable {
 
 struct ScorekeeperScreen: View {
     @StateObject private var model: NativeScorekeeper
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    private var scrollHeader: Bool { verticalSizeClass == .compact || dynamicTypeSize.isAccessibilitySize }
     @State private var setupStep = 0
     @State private var reviewing = false
     @State private var closing = false
     @Environment(\.scenePhase) private var scenePhase
-    @State private var home = false
-    @State private var sheet: String?
-    @State private var event: ScoringState?
+    private struct Editor: Identifiable {
+        enum Destination {
+            case play(home: Bool, scoring: Bool, original: ScoringState?)
+            case player(home: Bool), shootout(home: Bool), timeout(ScoringState)
+            case clock, penalties, rosters, details
+        }
+        let id = UUID()
+        let destination: Destination
+        init(_ destination: Destination) { self.destination = destination }
+    }
+    @State private var sheet: Editor?
     @State private var confirmClose = false
     @State private var confirmFinalize = false
     @State private var confirmReload = false
@@ -521,8 +552,11 @@ struct ScorekeeperScreen: View {
                     } else { ProgressView("Loading scorekeeper…") }
                 } else {
                     VStack(spacing: 0) {
-                        if !settingUp { scoreHeader }
+                        if !settingUp && !scrollHeader { scoreHeader }
                         List {
+                            if !settingUp && scrollHeader {
+                                scoreHeader.listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+                            }
                             notices
                             Group {
                                 if settingUp { setupControls }
@@ -547,15 +581,15 @@ struct ScorekeeperScreen: View {
                 if !settingUp && model.payload != nil {
                     ToolbarItem(placement: .primaryAction) {
                         Menu {
-                            Button("Edit rosters", systemImage: "person.2") { sheet = "rosters" }.accessibilityIdentifier("editRostersMenu")
-                            Button("Game details", systemImage: "list.bullet") { sheet = "details" }
+                            Button("Edit rosters", systemImage: "person.2") { sheet = Editor(.rosters) }.accessibilityIdentifier("editRostersMenu")
+                            Button("Game details", systemImage: "list.bullet") { sheet = Editor(.details) }
                             if !finishing && !model.final && model.period > 0 && model.period < 4 {
                                 Button(model.period == 3 ? "Start overtime" : "End period \(model.period)") { confirmPeriod = true }
                             }
                             if !finishing && model.period == 4 && model.payload?.isPlayoff != true {
                                 Button("Start shootout") { model.pause(); model.change { $0["period"] = .int(5) } }
                             }
-                            if !finishing && !model.final && model.period == 5 && shootoutAttempts == 0 {
+                            if !finishing && !model.final && model.isShootout && shootoutAttempts == 0 {
                                 Button("Return to overtime") { model.setPeriod(4) }
                             }
                             if !model.final || model.editingFinal {
@@ -582,25 +616,26 @@ struct ScorekeeperScreen: View {
                 Task { defer { handoff.end() }; _ = await model.save() }
             }
         }
-        .sheet(isPresented: Binding(get: { sheet != nil }, set: { if !$0 { sheet = nil } })) {
-            if let sheet {
-                if sheet == "goal" || sheet == "penalty" {
-                    ScoringEventEditor(model: model, home: home, scoring: sheet == "goal", original: event)
-                } else if sheet == "clock" { ScoringClockEditor(model: model) }
-                else if sheet == "player" { ScoringAddPlayer(model: model, home: home) }
-                else if sheet == "timeout", let event { ScoringTimeoutEditor(model: model, timeout: event) }
-                else if sheet == "shootout" { ScoringShootout(model: model, home: home) }
-                else {
-                    NavigationStack {
-                        List {
-                            notices
-                            Group { if sheet == "rosters" { rosterControls } else { detailControls } }.disabled(!model.editable)
+        .sheet(item: $sheet) { editor in
+            switch editor.destination {
+            case let .play(home, scoring, original):
+                ScoringEventEditor(model: model, home: home, scoring: scoring, original: original)
+            case .clock: ScoringClockEditor(model: model)
+            case let .player(home): ScoringAddPlayer(model: model, home: home)
+            case let .timeout(event): ScoringTimeoutEditor(model: model, timeout: event)
+            case let .shootout(home): ScoringShootout(model: model, home: home)
+            case .penalties:
+                NavigationStack {
+                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                        List(model.activePenalties(at: context.date)) { item in
+                            penaltyRow(item)
                         }
-                        .navigationTitle(sheet == "rosters" ? "Rosters" : "Game details")
-                        .navigationBarTitleDisplayMode(.inline)
-                        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { self.sheet = nil } } }
-                    }.tint(LeagueStyle.orange)
+                    }
+                    .navigationTitle("Active penalties")
+                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { self.sheet = nil } } }
                 }
+            case .rosters: gameEditor("Rosters") { rosterControls }
+            case .details: gameEditor("Game details") { detailControls }
             }
         }
         .confirmationDialog("Leave scorekeeper?", isPresented: $confirmClose, titleVisibility: .visible) {
@@ -618,6 +653,17 @@ struct ScorekeeperScreen: View {
         .confirmationDialog("Move to the next period?", isPresented: $confirmPeriod, titleVisibility: .visible) {
             Button("Start \(model.period == 3 ? "overtime" : "next period")") { model.setPeriod(model.period + 1) }
         } message: { Text("The clock will reset and remain paused.") }
+    }
+    private func gameEditor<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        NavigationStack {
+            List {
+                notices
+                content().disabled(!model.editable)
+            }
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { sheet = nil } } }
+        }.tint(LeagueStyle.orange)
     }
     private func close() {
         closing = true
@@ -661,7 +707,7 @@ struct ScorekeeperScreen: View {
                     .font(.subheadline).foregroundStyle(.secondary)
             }.listRowBackground(Color.clear).listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 8, trailing: 0))
         }
-        if setupStep < 2 { attendanceControls }
+        if setupStep < 2 { attendanceControls(setupStep == 1) }
         else {
             Section("Starting goalies") {
                 goaliePicker(false)
@@ -669,7 +715,7 @@ struct ScorekeeperScreen: View {
             }
             Section("Rosters") {
                 ForEach([false, true], id: \.self) { side in
-                    Button { setupStep = side ? 1 : 0; home = side } label: {
+                    Button { setupStep = side ? 1 : 0 } label: {
                         LabeledContent(model.team(side), value: "\(model.ids(side ? "homeAttendance" : "awayAttendance").count) present")
                     }.foregroundStyle(.primary)
                 }
@@ -681,13 +727,13 @@ struct ScorekeeperScreen: View {
     private var workflowAction: some View {
         HStack(spacing: 16) {
             if settingUp && setupStep > 0 {
-                Button("Back") { setupStep -= 1; home = setupStep == 1 }.foregroundStyle(.primary)
+                Button("Back") { setupStep -= 1 }.foregroundStyle(.primary)
             } else if finishing && (!model.final || model.editingFinal) {
                 Button("Back to scoring") { reviewing = false }.foregroundStyle(.primary)
             }
             Button {
                 if settingUp {
-                    if setupStep < 2 { setupStep += 1; home = setupStep == 1 }
+                    if setupStep < 2 { setupStep += 1 }
                     else { model.startGame() }
                 } else { confirmFinalize = true }
             } label: {
@@ -695,7 +741,7 @@ struct ScorekeeperScreen: View {
                     .fontWeight(.semibold).frame(maxWidth: .infinity)
             }.buttonStyle(.borderedProminent).tint(LeagueStyle.orange).controlSize(.large)
                 .accessibilityIdentifier(settingUp ? "setupContinue" : "finalizeGame")
-                .disabled(!model.editable || (settingUp && (setupStep < 2 ? model.ids(home ? "homeAttendance" : "awayAttendance").isEmpty : !model.readyToStart)))
+                .disabled(!model.editable || (settingUp && (setupStep < 2 ? model.ids(setupStep == 1 ? "homeAttendance" : "awayAttendance").isEmpty : !model.readyToStart)))
         }.padding(.horizontal, 16).padding(.vertical, 12).background(.bar)
     }
     @ViewBuilder private var finishControls: some View {
@@ -712,7 +758,7 @@ struct ScorekeeperScreen: View {
             ForEach([false, true], id: \.self) { side in
                 LabeledContent(model.team(side), value: "\(model.ids(side ? "homeShots" : "awayShots").reduce(0, +)) shots · \(model.ids(side ? "homeAttendance" : "awayAttendance").count) players")
             }
-            if model.editable { Button("Review rosters") { sheet = "rosters" } }
+            if model.editable { Button("Review rosters") { sheet = Editor(.rosters) } }
         }
         Group { detailControls }.disabled(!model.editable)
         recordedPlays.disabled(!model.editable)
@@ -722,7 +768,7 @@ struct ScorekeeperScreen: View {
             HStack {
                 teamScore(false)
                 VStack(spacing: 4) {
-                    Text(model.final && !model.editingFinal ? "Final" : finishing ? "Review" : model.period == 0 ? "Pre-game" : model.period == 4 ? "Overtime" : model.period == 5 ? "Shootout" : "Period \(model.period)")
+                    Text(model.final && !model.editingFinal ? "Final" : finishing ? "Review" : model.periodTitle)
                         .font(.caption).foregroundStyle(.secondary)
                     if !finishing {
                         TimelineView(.periodic(from: .now, by: 1)) { context in
@@ -735,17 +781,17 @@ struct ScorekeeperScreen: View {
                 }.frame(maxWidth: .infinity)
                 teamScore(true)
             }
-            if !finishing && model.editable && model.period > 0 && model.period < 5 {
+            if !finishing && model.editable && model.period > 0 && !model.isShootout {
                 HStack(spacing: 12) {
                     if model.clock() > 0 {
                         Button { model.toggleClock() } label: { Label(model.running ? "Pause" : "Start clock", systemImage: model.running ? "pause.fill" : "play.fill").frame(maxWidth: .infinity) }
                             .buttonStyle(.borderedProminent).tint(LeagueStyle.orange)
                     }
-                    Button("Edit clock") { sheet = "clock" }.buttonStyle(.bordered)
+                    Button("Edit clock") { sheet = Editor(.clock) }.buttonStyle(.bordered)
                 }.controlSize(.large)
             }
             if !finishing { timeoutCountdown; activePenalties }
-        }.padding(16)
+        }.padding(.horizontal, 16).padding(.vertical, 8)
     }
     private var shootoutAttempts: Int {
         let shootout = model.state["shootout"]?.object ?? [:]
@@ -786,37 +832,44 @@ struct ScorekeeperScreen: View {
             let active = model.activePenalties(at: context.date)
             if !active.isEmpty {
                 VStack(spacing: 6) {
-                    ForEach(active) { item in
-                        let penalty = item.penalty
-                        HStack(spacing: 10) {
-                            Text(NativeScorekeeper.time(item.remaining)).font(.system(.title3, design: .rounded, weight: .bold)).monospacedDigit()
-                                .frame(minWidth: 48, alignment: .leading)
-                            TeamLogo(slug: penalty["team"]?.text, size: 24)
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(model.name(Int(penalty["playerId"]?.number ?? 0))).font(.subheadline.weight(.medium)).lineLimit(1)
-                                Text("\(penalty["infraction"]?.text ?? "Penalty") · \(Int(penalty["minutes"]?.number ?? 0)) min").font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                            }
-                            Spacer(minLength: 0)
-                            if let release = item.releaseClock {
-                                VStack(alignment: .trailing) {
-                                    Text("Out at").font(.caption2).foregroundStyle(.secondary)
-                                    Text(NativeScorekeeper.time(release)).font(.subheadline.monospacedDigit())
-                                }
-                            }
-                        }
-                        .padding(.horizontal, 12).padding(.vertical, 8)
-                        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
-                        .accessibilityElement(children: .combine)
-                        .accessibilityLabel("\(model.name(Int(penalty["playerId"]?.number ?? 0))), \(penalty["infraction"]?.text ?? "penalty"), \(item.remaining / 60) minutes \(item.remaining % 60) seconds left")
-                        .accessibilityIdentifier("activePenalty")
+                    ForEach(active.prefix(2)) { item in
+                        penaltyRow(item)
+                    }
+                    if active.count > 2 {
+                        Button("All \(active.count) active penalties") { sheet = Editor(.penalties) }
+                            .font(.footnote)
                     }
                 }.padding(.top, 4)
             }
         }
     }
+    private func penaltyRow(_ item: ActivePenalty) -> some View {
+        let penalty = item.penalty
+        return HStack(spacing: 10) {
+            Text(NativeScorekeeper.time(item.remaining)).font(.system(.title3, design: .rounded, weight: .bold)).monospacedDigit()
+                .frame(minWidth: 48, alignment: .leading)
+            TeamLogo(slug: penalty["team"]?.text, size: 24)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(model.name(Int(penalty["playerId"]?.number ?? 0))).font(.subheadline.weight(.medium)).lineLimit(1)
+                Text("\(penalty["infraction"]?.text ?? "Penalty") · \(Int(penalty["minutes"]?.number ?? 0)) min").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            if let release = item.releaseClock {
+                VStack(alignment: .trailing) {
+                    Text("Out at").font(.caption2).foregroundStyle(.secondary)
+                    Text(NativeScorekeeper.time(release)).font(.subheadline.monospacedDigit())
+                }
+            }
+        }
+        .padding(.horizontal, 12).padding(.vertical, 8)
+        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(model.name(Int(penalty["playerId"]?.number ?? 0))), \(penalty["infraction"]?.text ?? "penalty"), \(item.remaining / 60) minutes \(item.remaining % 60) seconds left")
+        .accessibilityIdentifier("activePenalty")
+    }
     private func teamScore(_ home: Bool) -> some View {
         VStack(spacing: 4) {
-            TeamLogo(slug: model.slug(home), size: 42)
+            TeamLogo(slug: model.slug(home), size: 34)
             Text(model.team(home)).font(.caption.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.7)
             Text("\(model.score(home))").font(.title.bold()).monospacedDigit()
             TimelineView(.periodic(from: .now, by: 1)) { context in
@@ -830,69 +883,125 @@ struct ScorekeeperScreen: View {
             }
         }.frame(maxWidth: .infinity)
     }
-    private var teamPicker: some View {
-        Picker("Team", selection: $home) { Text(model.team(false)).tag(false); Text(model.team(true)).tag(true) }.pickerStyle(.segmented)
+    // Keep the same away-left, home-right order as the scoreboard.
+    @ViewBuilder private var teamActions: some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            VStack(spacing: 12) { teamPanel(false); teamPanel(true) }
+        } else {
+            HStack(alignment: .top, spacing: 10) { teamPanel(false); teamPanel(true) }
+        }
     }
-    private func shotRow(_ side: Bool) -> some View {
-        let shots = model.ids(side ? "homeShots" : "awayShots")
-        let index = model.period - 1
-        let count = shots.indices.contains(index) ? shots[index] : 0
-        return HStack {
-            TeamLogo(slug: model.slug(side), size: 28)
-            Text(model.team(side)).lineLimit(1).minimumScaleFactor(0.75)
-            Spacer()
-            Button { model.shot(side, delta: -1) } label: {
-                Image(systemName: "minus").frame(width: 44, height: 44).contentShape(Rectangle())
+
+    private func teamPanel(_ side: Bool) -> some View {
+        let team = model.team(side)
+        let pulled = model.list("goaliePulls").contains { $0["team"]?.text == model.slug(side) && $0["returnedAt"] == .null }
+        return VStack(spacing: 8) {
+            HStack(spacing: 5) {
+                TeamLogo(slug: model.slug(side), size: 24)
+                Text(team).font(.subheadline.bold()).lineLimit(1).minimumScaleFactor(0.7)
             }
-            .disabled(count == 0)
-            .accessibilityLabel("Remove shot for \(model.team(side))")
-            Text(String(count)).font(.headline.monospacedDigit()).frame(minWidth: 28)
-                .accessibilityLabel("\(model.team(side)), \(count) shots")
-            Button { model.shot(side, delta: 1) } label: {
-                Image(systemName: "plus").frame(width: 44, height: 44).contentShape(Rectangle())
-            }
-            .accessibilityLabel("Add shot for \(model.team(side))")
-            .accessibilityIdentifier(side ? "homeShot" : "awayShot")
-        }.buttonStyle(.borderless).listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 8))
-    }
-    @ViewBuilder private var gameControls: some View {
-        if model.period == 5 || model.clock() == 0 { periodGuidance }
-        if (1...4).contains(model.period) {
-            Section(model.period == 4 ? "Shots · OT" : "Shots · P\(model.period)") {
-                shotRow(false)
-                shotRow(true)
+            if model.isShootout {
+                let attempts = model.state["shootout"]?.object[side ? "homeAttempts" : "awayAttempts"]?.array ?? []
+                Text("\(attempts.filter { $0.object["scored"]?.flag == true }.count) of \(attempts.count)")
+                    .font(.title3.bold()).monospacedDigit()
+                Button {
+                    sheet = Editor(.shootout(home: side))
+                } label: { actionLabel("Attempt", icon: "plus.circle.fill", primary: true) }
+                .accessibilityLabel("Shootout attempt for \(team)")
+            } else {
+                shotControls(side)
+                Button { beginPlay(scoring: true, for: side) } label: {
+                    actionLabel("Goal", icon: "plus.circle.fill", primary: true)
+                }
+                .accessibilityLabel("Goal for \(team)")
+                .accessibilityIdentifier(side ? "recordHomeGoal" : "recordGoal")
+                Button { beginPlay(scoring: false, for: side) } label: {
+                    actionLabel("Penalty", icon: "flag")
+                }
+                .accessibilityLabel("Penalty for \(team)")
+                .accessibilityIdentifier(side ? "recordHomePenalty" : "recordAwayPenalty")
+                Button { model.callTimeout(home: side) } label: {
+                    actionLabel(model.activeTimeout?.home == side ? "In timeout" : "Timeout", icon: "timer")
+                }
+                .disabled(model.activeTimeout != nil)
+                .opacity(model.activeTimeout == nil ? 1 : 0.55)
+                .accessibilityLabel("Timeout for \(team)")
+                .accessibilityIdentifier(side ? "recordHomeTimeout" : "recordTimeout")
+                Button { togglePull(for: side) } label: {
+                    actionLabel(pulled ? "Return goalie" : "Pull goalie", icon: pulled ? "arrow.uturn.backward" : "person.badge.minus")
+                }
+                .accessibilityLabel("\(pulled ? "Return" : "Pull") goalie for \(team)")
+                .accessibilityIdentifier(side ? "homeGoaliePull" : "awayGoaliePull")
             }
         }
-        Section {
-            teamPicker
-            HStack(spacing: 12) {
-                Button { event = nil; model.pause(); sheet = "goal" } label: {
-                    Label { Text("Goal") } icon: {
-                        Image(systemName: "plus.circle.fill").symbolRenderingMode(.monochrome).foregroundStyle(.white)
-                    }.frame(maxWidth: .infinity)
+        .buttonStyle(.plain)
+        .padding(8)
+        .frame(maxWidth: .infinity)
+        .background(.background, in: RoundedRectangle(cornerRadius: 18))
+        .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(.quaternary))
+    }
+
+    private func actionLabel(_ title: String, icon: String, primary: Bool = false) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: icon)
+            Text(title)
+        }
+        .font(.subheadline.weight(.semibold))
+        .lineLimit(1).minimumScaleFactor(0.75)
+        .frame(maxWidth: .infinity, minHeight: 44)
+        .foregroundStyle(primary ? Color.white : Color.primary)
+        .background(primary ? LeagueStyle.orange : Color.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 11))
+        .contentShape(Rectangle())
+    }
+
+    private func beginPlay(scoring: Bool, for side: Bool) {
+        model.pause()
+        sheet = Editor(.play(home: side, scoring: scoring, original: nil))
+    }
+
+    private func shotControls(_ side: Bool) -> some View {
+        let team = model.team(side)
+        let shots = model.ids(side ? "homeShots" : "awayShots")
+        let index = min(3, model.period - 1)
+        let count = shots.indices.contains(index) ? shots[index] : 0
+        return VStack(spacing: 2) {
+            Text(model.period >= 4 ? "OT shots" : "P\(model.period) shots")
+                .font(.caption.weight(.medium)).foregroundStyle(.secondary)
+            HStack(spacing: 0) {
+                Button { model.shot(side, delta: -1) } label: {
+                    Image(systemName: "minus").frame(width: 44, height: 44).contentShape(Rectangle())
                 }
-                    .buttonStyle(.borderedProminent).tint(LeagueStyle.orange).accessibilityIdentifier("recordGoal")
-                Button { event = nil; model.pause(); sheet = "penalty" } label: { Label("Penalty", systemImage: "flag").frame(maxWidth: .infinity) }.buttonStyle(.bordered)
-            }.controlSize(.large).disabled(model.period == 0 || model.period == 5)
-            HStack {
-                Button {
-                    model.callTimeout(home: home)
-                } label: {
-                    Label(model.activeTimeout == nil ? "Timeout" : "In timeout", systemImage: "timer")
-                        .frame(minHeight: 34).contentShape(Rectangle())
+                .foregroundStyle(.secondary).disabled(count == 0)
+                .accessibilityLabel("Remove shot for \(team)")
+                Text(String(count)).font(.title2.bold()).monospacedDigit()
+                    .lineLimit(1).minimumScaleFactor(0.65).frame(maxWidth: .infinity)
+                    .accessibilityLabel("\(team), \(count) shots")
+                Button { model.shot(side, delta: 1) } label: {
+                    Image(systemName: "plus").font(.headline.bold())
+                        .frame(width: 44, height: 44)
+                        .background(.primary.opacity(0.09), in: Circle()).contentShape(Rectangle())
                 }
-                .disabled(model.period == 0 || model.period == 5 || model.activeTimeout != nil)
-                .accessibilityLabel("Timeout for \(model.team(home))")
-                .accessibilityIdentifier("recordTimeout")
-                Spacer()
-                Button(pulled ? "Return goalie" : "Pull goalie") { togglePull() }.disabled(model.period == 0 || model.period == 5)
-            }.buttonStyle(.bordered)
+                .accessibilityLabel("Add shot for \(team)")
+                .accessibilityIdentifier(side ? "homeShot" : "awayShot")
+            }
+        }
+    }
+
+    @ViewBuilder private var gameControls: some View {
+        if model.isShootout || model.clock() == 0 { periodGuidance }
+        if model.period > 0 {
+            Section {
+                teamActions
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+            }
         }
         recordedPlays
         if !model.list("timeouts").isEmpty {
             Section("Timeouts") {
                 ForEach(model.list("timeouts"), id: \.idString) { timeout in
-                    Button { event = timeout; sheet = "timeout" } label: {
+                    Button { sheet = Editor(.timeout(timeout)) } label: {
                         HStack {
                             TeamLogo(slug: timeout["team"]?.text, size: 30)
                             Text(timeout["team"]?.text == model.slug(true) ? model.team(true) : model.team(false)).fontWeight(.medium)
@@ -906,20 +1015,18 @@ struct ScorekeeperScreen: View {
         }
         periodStats
         Section {
-            Button("Edit rosters") { sheet = "rosters" }
+            Button("Edit rosters") { sheet = Editor(.rosters) }
             Button("Review and finish") { model.pause(); reviewing = true }.accessibilityIdentifier("reviewGame")
         }
     }
     private var periodGuidance: some View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
-            if model.period == 5 {
+            if model.isShootout {
                 Section("Shootout") {
-                    Text("Choose a team below, then record each attempt.").font(.footnote).foregroundStyle(.secondary)
-                    Button("Record shootout attempt") { sheet = "shootout" }
                     finishGameButton
                 }
             } else if model.clock(at: context.date) == 0 {
-                Section(model.period == 4 ? "Overtime complete" : "Period \(model.period) complete") {
+                Section("\(model.periodTitle) complete") {
                     if model.period < 3 {
                         Button("Start period \(model.period + 1)") { model.setPeriod(model.period + 1) }
                     } else if model.score(false) != model.score(true) {
@@ -932,7 +1039,7 @@ struct ScorekeeperScreen: View {
                             model.change { $0["period"] = .int(5) }
                         }
                     } else {
-                        Button("Continue overtime") { model.setPeriod(4) }
+                        Button("Start overtime \(model.period - 2)") { model.setPeriod(model.period + 1) }
                     }
                 }
             }
@@ -985,7 +1092,7 @@ struct ScorekeeperScreen: View {
                 let collection = item.collection
                 let play = item.value
                 Button {
-                    home = play["team"]?.text == model.slug(true); event = play; sheet = collection == "goals" ? "goal" : "penalty"
+                    sheet = Editor(.play(home: play["team"]?.text == model.slug(true), scoring: collection == "goals", original: play))
                 } label: {
                     HStack {
                         TeamLogo(slug: play["team"]?.text, size: 30)
@@ -1002,9 +1109,9 @@ struct ScorekeeperScreen: View {
         }
     }
     @ViewBuilder private var rosterControls: some View {
-        Section { teamPicker }
-        Section("Goalie") { goaliePicker(home) }
-        attendanceControls
+        Section("Goalies") { goaliePicker(false); goaliePicker(true) }
+        attendanceControls(false)
+        attendanceControls(true)
     }
     private func goaliePicker(_ side: Bool) -> some View {
         Picker(model.team(side), selection: Binding(get: { Int(model.state[side ? "homeGoalieId" : "awayGoalieId"]?.number ?? 0) }, set: { setGoalie($0, for: side) })) {
@@ -1012,7 +1119,7 @@ struct ScorekeeperScreen: View {
             ForEach(model.roster(side).filter { model.ids(side ? "homeAttendance" : "awayAttendance").contains($0.id) }) { Text($0.name).tag($0.id) }
         }
     }
-    private var attendanceControls: some View {
+    private func attendanceControls(_ home: Bool) -> some View {
         Section {
             Button("Mark all present") { model.change { $0[home ? "homeAttendance" : "awayAttendance"] = .array(model.roster(home).map { .int($0.id) }) } }
             ForEach(model.roster(home)) { player in
@@ -1028,8 +1135,8 @@ struct ScorekeeperScreen: View {
                     HStack { Text(player.name); if model.payload?.subPlayerIds.contains(player.id) == true { Text("Sub").font(.caption).foregroundStyle(.secondary) } }
                 }.tint(LeagueStyle.orange)
             }
-            Button(model.payload?.isAdhocGame == true ? "Add player" : "Add substitute") { sheet = "player" }.disabled(model.final)
-        } header: { Text("Attendance · \(model.ids(home ? "homeAttendance" : "awayAttendance").count) present") }
+            Button(model.payload?.isAdhocGame == true ? "Add player" : "Add substitute") { sheet = Editor(.player(home: home)) }.disabled(model.final)
+        } header: { Text("\(model.team(home)) · \(model.ids(home ? "homeAttendance" : "awayAttendance").count) present") }
     }
     private var officialsControls: some View {
         Section("Officials") {
@@ -1093,8 +1200,7 @@ struct ScorekeeperScreen: View {
             model.change { state in var officials = state["officials"]?.object ?? [:]; officials[key] = .string(value); state["officials"] = .object(officials) }
         }))
     }
-    private var pulled: Bool { model.list("goaliePulls").contains { $0["team"]?.text == model.slug(home) && $0["returnedAt"] == .null } }
-    private func togglePull() {
+    private func togglePull(for home: Bool) {
         let clock = NativeScorekeeper.time(model.clock())
         model.change("goaliePull") { state in
             var pulls = state["goaliePulls"]?.array ?? []
@@ -1418,7 +1524,8 @@ private struct ScoringShootout: View {
                         Text("Select player").tag(0)
                         ForEach(model.roster(home)) { Text($0.name).tag($0.id) }
                     }
-                    HStack { Button("Goal") { add(true) }; Spacer(); Button("No goal") { add(false) } }.disabled(player == 0)
+                    HStack { Button("Goal") { add(true) }; Spacer(); Button("No goal") { add(false) } }
+                        .buttonStyle(.bordered).disabled(player == 0)
                 }
                 Section("Attempts") {
                     let values = model.state["shootout"]?.object[home ? "homeAttempts" : "awayAttempts"]?.array ?? []
@@ -1436,12 +1543,7 @@ private struct ScoringShootout: View {
         }.tint(LeagueStyle.orange)
     }
     private func add(_ scored: Bool) {
-        model.change("shootout") { state in
-            state["period"] = .int(5); state["clockRunning"] = .bool(false); state["clockStartedAt"] = .null
-            var shootout = state["shootout"]?.object ?? ["homeAttempts": .array([]), "awayAttempts": .array([])]
-            let key = home ? "homeAttempts" : "awayAttempts"; var attempts = shootout[key]?.array ?? []
-            attempts.append(.object(["playerId": .int(player), "scored": .bool(scored)])); shootout[key] = .array(attempts); state["shootout"] = .object(shootout)
-        }
+        model.recordAttempt(home: home, player: player, scored: scored)
         player = 0
     }
 }

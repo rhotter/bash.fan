@@ -51,6 +51,40 @@ final class NativeScorekeeperTests: XCTestCase {
         XCTAssertNil(model.list("penalties").first?["endedByGoalId"])
         XCTAssertEqual(model.score(false), 0)
     }
+    @MainActor func testShootoutCanStartOnEitherSideAndKeepsBothAttemptArrays() {
+        for side in [true, false] {
+            let model = NativeScorekeeper.sample()
+            model.setPeriod(5)
+            model.recordAttempt(home: side, player: side ? 4 : 1, scored: true)
+            let shootout = model.state["shootout"]?.object
+            XCTAssertEqual(shootout?[side ? "awayAttempts" : "homeAttempts"], .array([]))
+            XCTAssertEqual(model.score(side), 1)
+            model.recordAttempt(home: !side, player: side ? 1 : 4, scored: false)
+            XCTAssertEqual(model.state["shootout"]?.object["awayAttempts"]?.array.count, 1)
+            XCTAssertEqual(model.state["shootout"]?.object["homeAttempts"]?.array.count, 1)
+        }
+    }
+
+    @MainActor func testSecondPlayoffOvertimeUsesTeamControlsAndCombinedShots() {
+        let model = NativeScorekeeper.sample()
+        model.payload = ScoringPayload(status: "live", isPlayoff: true, periodLength: 1200,
+                                       homeRoster: [], awayRoster: [], subPlayerIds: [])
+        model.setPeriod(4)
+        model.shot(true, delta: 1)
+        model.setPeriod(5)
+        XCTAssertFalse(model.isShootout)
+        XCTAssertEqual(model.periodTitle, "Overtime 2")
+        model.shot(true, delta: 1)
+        model.shot(false, delta: 1)
+        XCTAssertEqual(model.ids("homeShots"), [4, 0, 0, 2])
+        XCTAssertEqual(model.ids("awayShots"), [3, 0, 0, 1])
+        model.putEvent(["team": .string("seals"), "period": .int(5), "id": .string("winner"),
+                        "scorerId": .int(1), "clock": .string("19:15")], collection: "goals")
+        XCTAssertEqual(model.score(false), 1)
+        model.recordAttempt(home: true, player: 4, scored: true)
+        XCTAssertEqual(model.state["shootout"], .null)
+    }
+
     @MainActor func testTimeoutStopsPlayAndFreezesPenaltyUntilRestart() {
         let model = NativeScorekeeper.sample()
         model.state["clockSeconds"] = .int(639)
