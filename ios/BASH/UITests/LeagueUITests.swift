@@ -353,6 +353,73 @@ final class LeagueUITests: XCTestCase {
         capture("Native attendance")
     }
 
+    @MainActor func testShotsPenaltyAndTimeout() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--native-scorekeeper-preview"]
+        app.launch()
+        XCTAssertTrue(app.buttons["homeShot"].waitForExistence(timeout: 10))
+        app.buttons["homeShot"].tap()
+        app.buttons["awayShot"].tap()
+        XCTAssertTrue(app.buttons["editHomeShots"].label == "Landsharks, 5 shots")
+        XCTAssertTrue(app.buttons["editAwayShots"].label == "Seals, 4 shots")
+        capture("Shots for both teams")
+
+        XCTAssertEqual(app.segmentedControls.count, 0)
+        app.buttons["recordHomeGoal"].tap()
+        XCTAssertTrue(app.navigationBars["Record goal"].waitForExistence(timeout: 5))
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Scorer'")).firstMatch.tap()
+        XCTAssertTrue(app.buttons["Taylor Morgan"].waitForExistence(timeout: 3))
+        app.buttons["Taylor Morgan"].tap()
+        app.buttons["saveScoringEvent"].tap()
+        XCTAssertTrue(app.buttons["recordAwayPenalty"].waitForExistence(timeout: 5))
+        app.buttons["recordAwayPenalty"].tap()
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Player'")).firstMatch.tap()
+        app.buttons["Alex Lee"].tap()
+        XCTAssertFalse(app.buttons["saveScoringEvent"].isEnabled)
+        app.buttons["infractionPicker"].tap()
+        XCTAssertTrue(app.buttons["Roughing"].waitForExistence(timeout: 3))
+        capture("Choose infraction")
+        app.buttons["Roughing"].tap()
+        app.buttons["saveScoringEvent"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["activePenalty"].waitForExistence(timeout: 5))
+        capture("Penalty countdown and release clock")
+        app.buttons["Start clock"].tap()
+        app.buttons["recordHomeTimeout"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["activeTimeout"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["Start clock"].exists)
+        XCTAssertFalse(app.buttons["recordTimeout"].isEnabled)
+        capture("Timeout pauses play")
+    }
+
+    @MainActor func testClockAndShotEditorsAndPanelAlignment() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--native-scorekeeper-preview"]
+        app.launch()
+        let start = app.buttons["Start clock"]
+        XCTAssertTrue(start.waitForExistence(timeout: 10))
+        let left = app.buttons["recordGoal"].frame
+        let right = app.buttons["recordHomeGoal"].frame
+        XCTAssertEqual(left.width, right.width, accuracy: 1)
+        XCTAssertEqual((left.midX + right.midX) / 2, start.frame.midX, accuracy: 1)
+        XCTAssertGreaterThanOrEqual(start.frame.height, 56)
+        XCTAssertTrue(app.buttons["recordHomeTimeout"].label.contains("2 left"))
+        start.tap()
+        app.buttons["editClock"].tap()
+        XCTAssertTrue(app.navigationBars["Game clock"].waitForExistence(timeout: 3))
+        app.buttons["Cancel"].tap()
+        XCTAssertTrue(start.waitForExistence(timeout: 3))
+        app.buttons["editAwayShots"].tap()
+        XCTAssertTrue(app.navigationBars["Correct shots"].waitForExistence(timeout: 3))
+        app.buttons["Move one shot"].tap()
+        app.buttons["Seals → Landsharks"].tap()
+        XCTAssertTrue(app.buttons["Undo shot change"].waitForExistence(timeout: 3))
+        capture("Correct shots by period")
+        app.buttons["Undo shot change"].tap()
+        app.navigationBars["Correct shots"].buttons["Done"].tap()
+        XCTAssertTrue(app.buttons["editAwayShots"].waitForExistence(timeout: 3))
+        XCTAssertEqual(app.buttons["editAwayShots"].label, "Seals, 3 shots")
+    }
+
     @MainActor func testGuidedScorekeeperSetupAndFinish() throws {
         let app = XCUIApplication()
         app.launchArguments = ["--native-scorekeeper-preview", "--pregame"]
