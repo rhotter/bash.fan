@@ -51,6 +51,102 @@ final class NativeScorekeeperTests: XCTestCase {
         XCTAssertNil(model.list("penalties").first?["endedByGoalId"])
         XCTAssertEqual(model.score(false), 0)
     }
+    @MainActor func testShootoutCanStartOnEitherSideAndKeepsBothAttemptArrays() {
+        for side in [true, false] {
+            let model = NativeScorekeeper.sample()
+            model.setPeriod(5)
+            model.recordAttempt(home: side, player: side ? 4 : 1, scored: true)
+            let shootout = model.state["shootout"]?.object
+            XCTAssertEqual(shootout?[side ? "awayAttempts" : "homeAttempts"], .array([]))
+            XCTAssertEqual(model.score(side), 1)
+            model.recordAttempt(home: !side, player: side ? 1 : 4, scored: false)
+            XCTAssertEqual(model.state["shootout"]?.object["awayAttempts"]?.array.count, 1)
+            XCTAssertEqual(model.state["shootout"]?.object["homeAttempts"]?.array.count, 1)
+        }
+    }
+
+    @MainActor func testSecondPlayoffOvertimeUsesTeamControlsAndCombinedShots() {
+        let model = NativeScorekeeper.sample()
+        model.payload = ScoringPayload(status: "live", isPlayoff: true, periodLength: 1200,
+                                       homeRoster: [], awayRoster: [], subPlayerIds: [])
+        model.setPeriod(4)
+        model.shot(true, delta: 1)
+        model.setPeriod(5)
+        XCTAssertFalse(model.isShootout)
+        XCTAssertEqual(model.periodTitle, "Overtime 2")
+        model.shot(true, delta: 1)
+        model.shot(false, delta: 1)
+        XCTAssertEqual(model.ids("homeShots"), [4, 0, 0, 2])
+        XCTAssertEqual(model.ids("awayShots"), [3, 0, 0, 1])
+        model.putEvent(["team": .string("seals"), "period": .int(5), "id": .string("winner"),
+                        "scorerId": .int(1), "clock": .string("19:15")], collection: "goals")
+        XCTAssertEqual(model.score(false), 1)
+        model.recordAttempt(home: true, player: 4, scored: true)
+        XCTAssertEqual(model.state["shootout"], .null)
+    }
+
+    @MainActor func testTimeoutPausesOnceUntilPlayRestarts() {
+        let model = NativeScorekeeper.sample()
+        model.state["clockRunning"] = .bool(true)
+        model.state["clockStartedAt"] = .number(1_000_000)
+        let date = Date(timeIntervalSince1970: 1010)
+        model.callTimeout(home: true, at: date)
+        model.callTimeout(home: false, at: date)
+        XCTAssertFalse(model.running)
+        XCTAssertEqual(model.clock(), 1032)
+        XCTAssertEqual(model.list("timeouts").count, 1)
+        XCTAssertEqual(model.list("timeouts").first?["clock"], .string("17:12"))
+        XCTAssertEqual(model.state["homeTimeoutsUsed"], .int(1))
+        XCTAssertEqual(model.state["awayTimeoutsUsed"], .int(0))
+        model.toggleClock()
+        XCTAssertNil(model.activeTimeout)
+    }
+
+    @MainActor func testShotCorrectionAndUndoKeepCurrentPeriodAndClock() {
+        let model = NativeScorekeeper.sample()
+        model.setPeriod(3)
+        model.shot(false, delta: 1, in: 1)
+        XCTAssertEqual(model.ids("awayShots"), [4, 0, 0])
+        model.toggleClock()
+        let start = model.state["clockStartedAt"]
+        model.undoLastPlay()
+        XCTAssertEqual(model.ids("awayShots"), [3, 0, 0])
+        XCTAssertEqual(model.period, 3)
+        XCTAssertTrue(model.running)
+        XCTAssertEqual(model.state["clockStartedAt"], start)
+        XCTAssertNil(model.undoTitle)
+    }
+
+    @MainActor func testUndoPowerPlayGoalRestoresPenalty() {
+        let model = NativeScorekeeper.sample()
+        model.putEvent(["id": .string("minor"), "team": .string("seals"), "period": .int(1),
+                        "clock": .string("18:00"), "minutes": .int(2)], collection: "penalties")
+        model.putEvent(["id": .string("goal"), "team": .string("landsharks"), "period": .int(1),
+                        "clock": .string("17:30"), "flags": .array([.string("PPG")])], collection: "goals")
+        XCTAssertTrue(model.activePenalties().isEmpty)
+        model.undoLastPlay()
+        XCTAssertEqual(model.activePenalties().count, 1)
+        XCTAssertEqual(model.score(true), 0)
+    }
+
+    @MainActor func testFinalizationChecksGoaliesShotsAndEmptyNets() {
+        let model = NativeScorekeeper.sample()
+        model.state["homeGoalieId"] = .null
+        XCTAssertNotNil(model.finalizationIssue)
+        model.state["homeGoalieId"] = .int(6)
+        model.putEvent(["id": .string("empty"), "team": .string("seals"), "period": .int(1),
+                        "clock": .string("17:30"), "flags": .array([.string("ENG")])], collection: "goals")
+        XCTAssertEqual(model.goalieShots(true).faced, 2)
+        model.state["awayShots"] = .array([.int(0), .int(0), .int(0)])
+        XCTAssertNotNil(model.finalizationIssue)
+        model.shot(false, delta: 3)
+        model.state["goalieChanges"] = .array([.object(["team": .string("landsharks"), "outGoalieId": .int(5), "inGoalieId": .int(6)])])
+        model.state["goalieShotsAgainst"] = .object(["5": .int(1)])
+        XCTAssertNotNil(model.finalizationIssue)
+        model.state["goalieShotsAgainst"] = .object(["5": .int(1), "6": .int(1)])
+        XCTAssertNil(model.finalizationIssue)
+    }
+
     @MainActor func testActivePenaltiesCountDownWithGameClock() {
         let model = NativeScorekeeper.sample()
         model.state["clockSeconds"] = .int(1050)
@@ -145,7 +241,12 @@ private final class AutosyncServer: @unchecked Sendable {
         lock.withLock {
             if offline { return (0, nil, URLError(.notConnectedToInternet)) }
             if request.httpMethod == "GET" { return (200, try! JSONEncoder().encode(payload), nil) }
-            if request.url?.lastPathComponent == "finalize" { finalized += 1; payload.status = "final"; return (200, Data(#"{"ok":true}"#.utf8), nil) }
+            if request.url?.lastPathComponent == "finalize" {
+                finalized += 1
+                payload.status = "final"
+                if loseResponse { loseResponse = false; return (0, nil, URLError(.networkConnectionLost)) }
+                return (200, Data(#"{"ok":true}"#.utf8), nil)
+            }
             let sent = try! JSONDecoder().decode(ScoringState.self, from: body)
             requests.append(sent)
             let expected = sent["expectedState"]!.object.filter { $0.key != "timing" }
@@ -294,6 +395,82 @@ extension NativeScorekeeperTests {
         try await eventually { model.final }
         XCTAssertFalse(model.pendingFinalize)
         XCTAssertEqual(server.finalizations, 1)
+    }
+    @MainActor func testLegacyOneSidedShootoutSyncsBothArrays() async {
+        let (model, server) = await autosyncFixture()
+        model.change("shootout") {
+            $0["period"] = .int(5)
+            $0["shootout"] = .object(["homeAttempts": .array([.object(["playerId": .int(4), "scored": .bool(true)])])])
+        }
+        let result = await model.save()
+        XCTAssertTrue(result)
+        XCTAssertEqual(server.writes.first?["state"]?.object["shootout"]?.object["awayAttempts"], .array([]))
+        XCTAssertEqual(model.score(true), 1)
+    }
+    @MainActor func testCleanOfflineFinalizationSurvivesRelaunchAndManualRetry() async {
+        let (model, server) = await autosyncFixture()
+        model.setSyncActive(false)
+        server.setOffline(true)
+        await model.finalize()
+        XCTAssertFalse(model.conflict)
+        XCTAssertFalse(model.dirty)
+        XCTAssertTrue(model.pendingFinalize)
+        server.setOffline(false)
+        let reopened = NativeScorekeeper(game: model.game, server: model.server, cookies: [], session: model.session)
+        reopened.setSyncActive(false)
+        await reopened.load()
+        XCTAssertTrue(reopened.pendingFinalize)
+        let saved = await reopened.save()
+        XCTAssertTrue(saved)
+        XCTAssertTrue(reopened.final)
+        XCTAssertEqual(server.finalizations, 1)
+        XCTAssertTrue(server.writes.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: reopened.draftURL.path))
+    }
+    @MainActor func testOfflineChangesAndFinalizationBothRecoverAfterRestart() async {
+        let (model, server) = await autosyncFixture()
+        model.setSyncActive(false)
+        server.setOffline(true)
+        model.shot(false, delta: 1)
+        await model.finalize()
+        let reopened = NativeScorekeeper(game: model.game, server: model.server, cookies: [], session: model.session)
+        reopened.setSyncActive(false)
+        await reopened.load()
+        XCTAssertTrue(reopened.dirty)
+        XCTAssertTrue(reopened.pendingFinalize)
+        server.setOffline(false)
+        let saved = await reopened.save()
+        XCTAssertTrue(saved)
+        XCTAssertEqual(server.writes.count, 1)
+        XCTAssertEqual(server.finalizations, 1)
+        XCTAssertTrue(reopened.final)
+    }
+    @MainActor func testLostFinalResponseDoesNotRebuildStatsTwice() async {
+        let (model, server) = await autosyncFixture()
+        model.setSyncActive(false)
+        server.loseNextResponse()
+        await model.finalize()
+        XCTAssertTrue(model.pendingFinalize)
+        let saved = await model.save()
+        XCTAssertTrue(saved)
+        XCTAssertEqual(server.finalizations, 1)
+        XCTAssertTrue(model.final)
+    }
+    @MainActor func testCancelQueuedFinalizationKeepsUnsavedShots() async {
+        let (model, server) = await autosyncFixture()
+        model.setSyncActive(false)
+        server.setOffline(true)
+        model.shot(true, delta: 1)
+        await model.finalize()
+        model.cancelPendingFinalize()
+        server.setOffline(false)
+        let reopened = NativeScorekeeper(game: model.game, server: model.server, cookies: [], session: model.session)
+        await reopened.load()
+        XCTAssertFalse(reopened.pendingFinalize)
+        let saved = await reopened.save()
+        XCTAssertTrue(saved)
+        XCTAssertEqual(reopened.ids("homeShots").first, 5)
+        XCTAssertEqual(server.finalizations, 0)
     }
     @MainActor func testLostAcknowledgementCanRecoverAfterRelaunch() async throws {
         let (model, server) = await autosyncFixture()

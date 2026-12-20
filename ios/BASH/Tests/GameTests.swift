@@ -34,14 +34,14 @@ final class GameTests: XCTestCase {
         {"id":"g1","date":"2026-10-31","time":"9:00am","homeTeam":"Home","awayTeam":"Away","homeScore":1,"awayScore":0,"status":"live","location":"The Lick","isOvertime":false,"isPlayoff":false,"livePeriod":2,"liveClockSeconds":185.9,"liveClockRunning":true,"liveClockStartedAt":1000000}
         """
         var game = try JSONDecoder().decode(Game.self, from: Data(json.utf8))
-        XCTAssertEqual(game.statusLabel(at: Date(timeIntervalSince1970: 1005)), "P2 3:00")
+        XCTAssertEqual(game.statusLabel(at: Date(timeIntervalSince1970: 1005)), "P2 3:01")
         XCTAssertEqual(game.statusLabel(at: Date(timeIntervalSince1970: 2000)), "P2 0:00")
         game.liveClockRunning = false
-        XCTAssertEqual(game.statusLabel(), "P2 3:05")
+        XCTAssertEqual(game.statusLabel(), "P2 3:06")
         game.livePeriod = 4
-        XCTAssertEqual(game.statusLabel(), "OT 3:05")
+        XCTAssertEqual(game.statusLabel(), "OT 3:06")
         game.livePeriod = 5
-        XCTAssertEqual(game.statusLabel(), "SO 3:05")
+        XCTAssertEqual(game.statusLabel(), "SO 3:06")
         game.liveClockSeconds = nil
         XCTAssertEqual(game.statusLabel(), "Live")
         XCTAssertNil(try self.game(time: "9:00am").liveClockSeconds)
@@ -137,16 +137,16 @@ final class GameTests: XCTestCase {
         let live = try JSONDecoder().decode(GameLive.self, from: Data(json.utf8))
         XCTAssertEqual(live.orderedGoals.map(\.id), ["early", "late", "so"])
         XCTAssertEqual(live.events.map(\.id), ["penalty-p", "goal-early", "goal-late", "goal-so"])
-        XCTAssertEqual(live.summaryPeriods, [1, 2, 3, 4])
+        XCTAssertEqual(live.summaryPeriods(isPlayoff: false), [1, 2, 3, 4])
         let emptyJSON = """
         {"state":{"period":2,"goals":[],"penalties":[],"homeShots":[0,0,0],"awayShots":[0,0,0],"homeAttendance":[],"awayAttendance":[]},"playerNames":{},"homeScore":0,"awayScore":0,"status":"live","goalieIds":[],"subPlayerIds":[]}
         """
         let empty = try JSONDecoder().decode(GameLive.self, from: Data(emptyJSON.utf8))
-        XCTAssertEqual(empty.summaryPeriods, [1, 2])
+        XCTAssertEqual(empty.summaryPeriods(isPlayoff: false), [1, 2])
         let final = try JSONDecoder().decode(GameLive.self, from: Data(emptyJSON.replacingOccurrences(of: "\"live\"", with: "\"final\"").utf8))
-        XCTAssertEqual(final.summaryPeriods, [1, 2, 3])
+        XCTAssertEqual(final.summaryPeriods(isPlayoff: false), [1, 2, 3])
         let upcoming = try JSONDecoder().decode(GameLive.self, from: Data(emptyJSON.replacingOccurrences(of: "\"live\"", with: "\"upcoming\"").utf8))
-        XCTAssertTrue(upcoming.summaryPeriods.isEmpty)
+        XCTAssertTrue(upcoming.summaryPeriods(isPlayoff: false).isEmpty)
         let players = live.skaters(home: true, slug: "home")
         XCTAssertEqual(players.map(\.id), [1, 2])
         XCTAssertEqual(players[0].goals, 1) // Shootout attempts do not count in skater totals.
@@ -223,6 +223,12 @@ final class LiveGoalieTests: XCTestCase {
 
     func testPlayoffExtraOvertimeGoalCounts() throws {
         let game = try live(["period": 5, "goals": [goal(team: "away", period: 5)]])
+        XCTAssertEqual(game.summaryPeriods(isPlayoff: true), [1, 2, 3, 4, 5])
+        XCTAssertEqual(game.summaryPeriods(isPlayoff: false), [1, 2, 3, 4])
+        XCTAssertEqual(game.goals(inColumn: 4, slug: "away", isPlayoff: true), 1)
+        XCTAssertEqual(game.goals(inColumn: 4, slug: "away", isPlayoff: false), 0)
+        XCTAssertEqual(game.skaters(home: false, slug: "away", isPlayoff: true).first?.goals, 1)
+        XCTAssertEqual(game.skaters(home: false, slug: "away").first?.goals, 0)
         XCTAssertEqual(game.goalies(home: true, slug: "home", opponentSlug: "away", isPlayoff: true).first?.goalsAgainst, 1)
         XCTAssertEqual(game.goalies(home: true, slug: "home", opponentSlug: "away").first?.goalsAgainst, 0)
     }

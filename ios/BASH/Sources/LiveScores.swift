@@ -38,7 +38,7 @@ import SwiftUI
             let content = GameActivityAttributes.ContentState(homeScore: live.homeScore ?? game.homeScore ?? 0,
                 awayScore: live.awayScore ?? game.awayScore ?? 0,
                 period: period <= 3 ? "P\(period)" : period == 4 ? "OT" : game.isPlayoff ? "\(period - 3)OT" : "SO",
-                clock: String(format: "%d:%02d", Int(remaining) / 60, Int(remaining) % 60), clockEndsAt: end,
+                clock: String(format: "%d:%02d", Int(ceil(remaining)) / 60, Int(ceil(remaining)) % 60), clockEndsAt: end,
                 final: false, status: "Live", scorer: last.map { "\(live.name($0.scorerId)) · \($0.clock)" } ?? "",
                 assists: assists.isEmpty ? "" : "Assists: \(assists.joined(separator: ", "))")
             let activity = try Activity.request(attributes: GameActivityAttributes(gameID: game.id, homeTeam: game.homeTeam,

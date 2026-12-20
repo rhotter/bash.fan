@@ -115,8 +115,8 @@ struct GameLive: Decodable {
             return $0.id < $1.id
         }
     }
-    func skaters(home: Bool, slug: String?) -> [BoxSkater] {
-        let goals = state.goals.filter { $0.team == slug && $0.period <= 4 }
+    func skaters(home: Bool, slug: String?, isPlayoff: Bool = false) -> [BoxSkater] {
+        let goals = state.goals.filter { $0.team == slug && (isPlayoff || $0.period <= 4) }
         let penalties = state.penalties.filter { $0.team == slug }
         let referenced = goals.flatMap { [$0.scorerId, $0.assist1Id, $0.assist2Id].compactMap { $0 } } + penalties.map(\.playerId)
         let ids = Set((home ? state.homeAttendance : state.awayAttendance) + referenced).subtracting(allGoalieIds)
@@ -216,11 +216,15 @@ struct GameEvent: Identifiable {
 extension GameLive {
     /// Include empty completed/current periods, but never future regulation periods in a live game.
     /// Shootout attempts have their own summary rather than a timed period feed.
-    var summaryPeriods: [Int] {
+    func summaryPeriods(isPlayoff: Bool) -> [Int] {
         guard status != "upcoming" else { return [] }
         let lastEvent = (state.goals.map(\.period) + state.penalties.map(\.period)).max() ?? 1
-        let count = min(4, max(status == "final" ? 3 : 1, state.period, lastEvent))
+        let count = min(isPlayoff ? 100 : 4, max(status == "final" ? 3 : 1, state.period, lastEvent))
         return Array(1...count)
+    }
+    // The four-column box score combines playoff overtimes, just like the shot totals.
+    func goals(inColumn period: Int, slug: String?, isPlayoff: Bool) -> Int {
+        state.goals.filter { $0.team == slug && (isPlayoff ? min(4, $0.period) : $0.period) == period }.count
     }
     var events: [GameEvent] {
         (state.goals.map { GameEvent(goal: $0, penalty: nil) } + state.penalties.map { GameEvent(goal: nil, penalty: $0) }).sorted {
@@ -259,7 +263,7 @@ struct GameScreen: View {
     private var team: String { homeSelected ? current.homeTeam : current.awayTeam }
     private var slug: String? { homeSelected ? current.homeSlug : current.awaySlug }
     private var skaters: [BoxSkater] {
-        if current.status == "live", let live { return live.skaters(home: homeSelected, slug: slug) }
+        if current.status == "live", let live { return live.skaters(home: homeSelected, slug: slug, isPlayoff: current.isPlayoff) }
         return (homeSelected ? detail?.homePlayers : detail?.awayPlayers) ?? []
     }
     private var goalies: [BoxGoalie] { goalies(home: homeSelected) }
@@ -447,11 +451,11 @@ struct GameScreen: View {
     }
     private func eventSummary(_ live: GameLive, scoring: Bool) -> some View {
         Section {
-            ForEach(live.summaryPeriods, id: \.self) { period in
+            ForEach(live.summaryPeriods(isPlayoff: current.isPlayoff), id: \.self) { period in
                 let events = live.events.filter { $0.period == period && (scoring ? $0.goal != nil : $0.penalty != nil) }
                 VStack(alignment: .leading, spacing: 12) {
                     HStack {
-                        Text(period == 4 ? "Overtime" : "\(period == 1 ? "1st" : period == 2 ? "2nd" : "3rd") period")
+                        Text(period >= 4 ? (period == 4 ? "Overtime" : "Overtime \(period - 3)") : "\(period == 1 ? "1st" : period == 2 ? "2nd" : "3rd") period")
                             .font(.caption.weight(.semibold))
                         Spacer()
                         if events.isEmpty {
@@ -501,7 +505,7 @@ struct GameScreen: View {
                 let player = Skater(teamSlug: slug, id: id, name: goalie.name, team: team, gp: 1, goals: 0, assists: 0, points: 0)
                 return (player, "\(goalie.saves.map(String.init) ?? "–") SV · \(goalie.goalsAgainst) GA · \(goalie.savePercentage) SV%", true)
             }
-            let players = current.status == "live" ? live.skaters(home: home, slug: slug) : ((home ? detail?.homePlayers : detail?.awayPlayers) ?? [])
+            let players = current.status == "live" ? live.skaters(home: home, slug: slug, isPlayoff: current.isPlayoff) : ((home ? detail?.homePlayers : detail?.awayPlayers) ?? [])
             if let player = players.first(where: { $0.id == id }) {
                 return (player.player(team: team, slug: slug), "\(player.goals) G · \(player.assists) A · \(player.points) PTS", false)
             }
@@ -517,9 +521,8 @@ struct GameScreen: View {
     private func columns(_ values: [String]) -> some View {
         HStack(spacing: 6) { ForEach(Array(values.enumerated()), id: \.offset) { _, value in Text(value).frame(width: 28, alignment: .trailing) } }.monospacedDigit()
     }
-    private func periodLabel(_ period: Int) -> String { period == 4 ? "OT" : period == 5 ? "SO" : "P\(period)" }
     private func periodTable(_ live: GameLive, shots: Bool) -> some View {
-        let count = min(4, max(3, live.state.period, live.state.homeShots.count, live.state.awayShots.count))
+        let count = min(4, max(3, live.summaryPeriods(isPlayoff: current.isPlayoff).count, live.state.homeShots.count, live.state.awayShots.count))
         return VStack(spacing: 16) {
             HStack {
                 Text("Team"); Spacer()
@@ -536,7 +539,7 @@ struct GameScreen: View {
             Text(name).font(.subheadline.weight(.medium)).lineLimit(1).minimumScaleFactor(0.8)
             Spacer(minLength: 2)
             ForEach(1...count, id: \.self) { p in
-                Text(shots.map { p <= $0.count ? "\($0[p - 1])" : "–" } ?? "\(live.state.goals.filter { $0.team == slug && $0.period == p }.count)")
+                Text(shots.map { p <= $0.count ? "\($0[p - 1])" : "–" } ?? "\(live.goals(inColumn: p, slug: slug, isPlayoff: current.isPlayoff))")
                     .frame(width: 28)
             }
             Text(shots.map { "\($0.reduce(0, +))" } ?? total.map(String.init) ?? "–").fontWeight(.semibold).frame(width: 36)

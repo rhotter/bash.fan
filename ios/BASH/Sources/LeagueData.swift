@@ -32,7 +32,7 @@ struct Game: Codable, Identifiable {
         } else { elapsed = 0 }
         let remaining = max(0, clock - elapsed)
         guard remaining.isFinite, remaining < Double(Int.max) else { return "Live" }
-        let seconds = Int(remaining)
+        let seconds = Int(ceil(remaining))
         let label: String
         switch period {
         case 0: label = "Pre-Game"

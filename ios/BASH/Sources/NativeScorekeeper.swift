@@ -54,6 +54,7 @@ private struct ScoringDraft: Codable {
     let pending: ScoringMutation?
     let payload: ScoringPayload?
     let editingFinal: Bool?
+    let pendingFinalize: Bool?
 }
 
 @MainActor final class NativeScorekeeper: ObservableObject {
@@ -66,6 +67,22 @@ private struct ScoringDraft: Codable {
     @Published var dirty = false
     @Published var conflict = false
     @Published var error: String?
+    @Published var activeTimeout: (id: String, home: Bool, started: Date)?
+    private var lastPlay: (kind: String, keys: Set<String>, before: ScoringState)?
+    var undoTitle: String? {
+        guard let kind = lastPlay?.kind else { return nil }
+        return kind == "shots" ? "Undo shot change" : "Undo \(kind)"
+    }
+
+    func undoLastPlay() {
+        guard editable, let lastPlay else { return }
+        // Restore only the edited fields. Keep the clock, revision and timing journal current.
+        change(lastPlay.kind) { state in
+            for key in lastPlay.keys { state[key] = lastPlay.before[key] }
+        }
+        self.lastPlay = nil
+    }
+
     @Published var editingFinal = false
     private(set) var expected: ScoringState = [:]
     private(set) var preview = false
@@ -80,6 +97,12 @@ private struct ScoringDraft: Codable {
     private var retries = 0
     private var syncActive = true
     var period: Int { Int(state["period"]?.number ?? 0) }
+    var isShootout: Bool { period == 5 && payload?.isPlayoff == false }
+    var periodTitle: String {
+        if isShootout { return "Shootout" }
+        if period >= 4 { return period == 4 ? "Overtime" : "Overtime \(period - 3)" }
+        return period == 0 ? "Pre-game" : "Period \(period)"
+    }
     var periodLength: Int { period == 4 && payload?.isPlayoff != true ? 300 : payload?.periodLength ?? 1200 }
     var running: Bool { state["clockRunning"]?.flag == true }
     var final: Bool { payload?.status == "final" }
@@ -112,13 +135,14 @@ private struct ScoringDraft: Codable {
     func list(_ key: String) -> [ScoringState] { state[key]?.array.map(\.object) ?? [] }
     /// Penalties currently being served, soonest release first. Misconducts (10 min) are not timed here.
     func activePenalties(at date: Date = .now) -> [ActivePenalty] {
-        guard period > 0, period < 5 else { return [] }
+        guard period > 0, !isShootout else { return [] }
         let regulation = payload?.periodLength ?? 1200, overtime = payload?.isPlayoff == true ? regulation : 300
         let now = Self.elapsed(period: period, clockSeconds: clock(at: date), regulation: regulation, overtime: overtime)
         return list("penalties").compactMap { penalty -> ActivePenalty? in
             let minutes = Int(penalty["minutes"]?.number ?? 0)
             guard minutes > 0, minutes <= 5, (penalty["endedByGoalId"]?.text ?? "").isEmpty else { return nil }
             let start = Self.elapsed(period: Int(penalty["period"]?.number ?? 1), clockSeconds: GameLive.clockSeconds(penalty["clock"]?.text ?? "0:00"), regulation: regulation, overtime: overtime)
+            guard start <= now else { return nil }
             let adjusted = Int(penalty["adjustedEndElapsed"]?.number ?? 0)
             let remaining = min((adjusted > 0 ? adjusted : start + minutes * 60) - now, minutes * 60)
             return remaining > 0 ? ActivePenalty(penalty: penalty, remaining: remaining) : nil
@@ -139,13 +163,23 @@ private struct ScoringDraft: Codable {
         let recorded = ids(home ? "homeShots" : "awayShots")
         return (goals, (0..<4).map { recorded.indices.contains($0) ? recorded[$0] : 0 })
     }
-    func cancelPendingFinalize() { pendingFinalize = false }
+    func cancelPendingFinalize() {
+        pendingFinalize = false
+        if !dirty { syncIssue = nil }
+        updateDraft()
+    }
+
+    private func updateDraft() {
+        guard !preview else { return }
+        if dirty || pendingFinalize { persist() }
+        else { try? FileManager.default.removeItem(at: draftURL); localSaveFailed = false }
+    }
     static func elapsed(period: Int, clockSeconds: Int, regulation: Int, overtime: Int) -> Int {
         min(3, period - 1) * regulation + max(0, period - 4) * overtime + (period <= 3 ? regulation : overtime) - clockSeconds
     }
     func ids(_ key: String) -> [Int] { state[key]?.array.map { Int($0.number) } ?? [] }
     func score(_ home: Bool) -> Int {
-        let goals = list("goals").filter { $0["team"]?.text == slug(home) && ($0["period"]?.number ?? 0) <= 4 }.count
+        let goals = list("goals").filter { $0["team"]?.text == slug(home) && (payload?.isPlayoff == true || ($0["period"]?.number ?? 0) <= 4) }.count
         let shootout = state["shootout"]?.object ?? [:]
         let own = shootout[home ? "homeAttempts" : "awayAttempts"]?.array.filter { $0.object["scored"]?.flag == true }.count ?? 0
         let other = shootout[home ? "awayAttempts" : "homeAttempts"]?.array.filter { $0.object["scored"]?.flag == true }.count ?? 0
@@ -187,24 +221,35 @@ private struct ScoringDraft: Codable {
                 payload.state = started["state"]?.object
             }
             guard let remote = payload.state else { throw NSError(domain: "Scorekeeper", code: 0, userInfo: [NSLocalizedDescriptionKey: "This game has no recorded scoring state."]) }
+            lastPlay = nil; activeTimeout = nil
             self.payload = payload; state = remote; expected = remote; pending = nil
             conflict = false; dirty = false; error = nil; syncIssue = nil; editingFinal = false
+            pendingFinalize = false
             if discardDraft { try? FileManager.default.removeItem(at: draftURL) }
             else if let draft {
-                if Self.comparable(draft.state) == Self.comparable(remote), draft.pending == nil {
-                    try? FileManager.default.removeItem(at: draftURL)
+                let queued = draft.pendingFinalize == true
+                let saved = draft.pending == nil && Self.comparable(draft.state) == Self.comparable(draft.expected)
+                if queued && saved && final {
+                    // The server completed finalization before this phone got its response.
+                    updateDraft()
+                } else if Self.comparable(draft.state) == Self.comparable(remote), draft.pending == nil {
+                    pendingFinalize = queued && !final
+                    updateDraft()
                 } else {
                     state = draft.state; expected = draft.expected; pending = draft.pending; dirty = true
                     editingFinal = draft.editingFinal == true
                     let ownPendingWrite = pending.map { Self.matches($0, remote: remote) } ?? false
                     conflict = (!ownPendingWrite && Self.comparable(remote) != Self.comparable(expected)) || (payload.status == "final" && !editingFinal)
+                    pendingFinalize = queued && !conflict && !final
                     if conflict { error = "The server has newer changes. Your local draft is retained. Reload the server version before scoring." }
                 }
             }
         } catch {
             if let draft, let cached = draft.payload, (error as NSError).domain == NSURLErrorDomain {
                 payload = cached; state = draft.state; expected = draft.expected; pending = draft.pending
-                editingFinal = draft.editingFinal == true; dirty = true
+                editingFinal = draft.editingFinal == true
+                pendingFinalize = draft.pendingFinalize == true && !final
+                dirty = draft.pending != nil || Self.comparable(draft.state) != Self.comparable(draft.expected)
                 syncIssue = "Offline · changes saved on this phone"
             } else { self.error = error.localizedDescription }
         }
@@ -225,8 +270,13 @@ private struct ScoringDraft: Codable {
         var next = state
         edit(&next)
         guard next != before else { return }
+        if pendingFinalize && !dirty { syncIssue = nil }
         pendingFinalize = false
         state = next
+        if let activeTimeout, running || before["period"] != next["period"] ||
+            (before["timeouts"] != next["timeouts"] && !list("timeouts").contains(where: { $0.idString == activeTimeout.id })) {
+            self.activeTimeout = nil
+        }
         let now = Date.now.timeIntervalSince1970 * 1000
         state["updatedAt"] = .number(max(now.rounded(), (before["updatedAt"]?.number ?? 0) + 1))
         var timing = state["timing"]?.object ?? [:]
@@ -234,6 +284,12 @@ private struct ScoringDraft: Codable {
         let changedKeys = Set(before.keys).union(state.keys).filter { before[$0] != state[$0] }
         let changedBefore = before.filter { changedKeys.contains($0.key) }
         let changedAfter = state.filter { changedKeys.contains($0.key) }
+        let playKeys = changedKeys.subtracting(["updatedAt", "clockRunning", "clockStartedAt", "clockSeconds"])
+        if ["goal", "penalty", "shots"].contains(kind) && state["goalieShotsAgainst"] == before["goalieShotsAgainst"] {
+            lastPlay = (kind, playKeys, before.filter { playKeys.contains($0.key) })
+        } else if !playKeys.isEmpty {
+            lastPlay = nil
+        }
         if kind != "clock" || !changedKeys.isDisjoint(with: ["period", "clockSeconds", "clockRunning", "clockStartedAt"]) {
         entries.append(.object(["id": .string(UUID().uuidString), "kind": .string(kind), "action": .string("change"), "capturedAt": .number(now.rounded()), "recordedAt": .number(now.rounded()), "source": .string("device"), "period": .int(Int(before["period"]?.number ?? 0)), "clockSeconds": .int(captureClock), "details": .object(["client": .string("ios"), "before": .object(changedBefore), "after": .object(changedAfter)])]))
         }
@@ -248,19 +304,19 @@ private struct ScoringDraft: Codable {
         guard !preview else { return }
         do {
             try FileManager.default.createDirectory(at: draftURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try JSONEncoder().encode(ScoringDraft(state: state, expected: expected, pending: pending, payload: payload, editingFinal: editingFinal))
+            try JSONEncoder().encode(ScoringDraft(state: state, expected: expected, pending: pending, payload: payload, editingFinal: editingFinal, pendingFinalize: pendingFinalize))
                 .write(to: draftURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
             localSaveFailed = false
         } catch { localSaveFailed = true }
     }
     func scheduleSync(after delay: Double = 0.6) {
         scheduledSync?.cancel()
-        guard syncActive, dirty, !final, !conflict, !busy else { return }
+        guard syncActive, dirty || pendingFinalize, !final, !conflict, !busy else { return }
         scheduledSync = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(delay)) } catch { return }
             guard let self else { return }
-            // Finalizing reschedules sync, which cancels this task; run it in its own.
-            if await self.save(), self.pendingFinalize { Task { await self.finalize() } }
+            self.scheduledSync = nil
+            _ = await self.save()
         }
     }
     func setSyncActive(_ active: Bool) {
@@ -268,6 +324,14 @@ private struct ScoringDraft: Codable {
         if active { scheduleSync(after: 0) } else { scheduledSync?.cancel() }
     }
     func save() async -> Bool {
+        if pendingFinalize {
+            guard !busy, !conflict else { return false }
+            await finalize()
+            return final
+        }
+        return await saveChanges()
+    }
+    private func saveChanges() async -> Bool {
         scheduledSync?.cancel()
         guard !conflict, !final else { return false }
         if let syncTask { return await syncTask.value }
@@ -301,6 +365,13 @@ private struct ScoringDraft: Codable {
             } else {
                 mutation = ScoringMutation(id: UUID().uuidString, state: state, expected: expected)
             }
+            // Older drafts can have a one-sided shootout, including the pending PUT.
+            // Repair only an unaccepted write. Never modify an acknowledged retry.
+            if !Self.matches(mutation, remote: mutation.expected),
+               let repaired = Self.repairShootout(mutation.state) {
+                mutation = ScoringMutation(id: UUID().uuidString, state: repaired, expected: mutation.expected)
+            }
+            if let repaired = Self.repairShootout(state) { state = repaired }
             pending = mutation; persist()
             let reply = try await request("state", method: "PUT", body: [
                 "state": .object(mutation.state), "expectedState": .object(mutation.expected),
@@ -320,8 +391,7 @@ private struct ScoringDraft: Codable {
             expected = acknowledged; pending = nil
             dirty = Self.comparable(state) != Self.comparable(acknowledged)
             syncIssue = nil; retries = 0
-            if dirty { persist() }
-            else { try? FileManager.default.removeItem(at: draftURL); localSaveFailed = false }
+            updateDraft()
             return true
         } catch {
             persist()
@@ -338,34 +408,114 @@ private struct ScoringDraft: Codable {
             return false
         }
     }
+    func goalieShots(_ home: Bool) -> (goalies: Set<Int>, faced: Int, assigned: Int, missing: Int) {
+        var goalies = Set(list("goalieChanges").filter { $0["team"]?.text == slug(home) }.flatMap {
+            [Int($0["outGoalieId"]?.number ?? 0), Int($0["inGoalieId"]?.number ?? 0)]
+        })
+        goalies.insert(Int(state[home ? "homeGoalieId" : "awayGoalieId"]?.number ?? 0))
+        goalies.remove(0)
+        let emptyNet = list("goals").filter {
+            $0["team"]?.text == slug(!home) && (payload?.isPlayoff == true || ($0["period"]?.number ?? 0) <= 4)
+                && $0["flags"]?.array.contains(.string("ENG")) == true
+        }.count
+        let faced = ids(home ? "awayShots" : "homeShots").reduce(0, +) - emptyNet
+        let values = goalies.compactMap { state["goalieShotsAgainst"]?.object[String($0)]?.number }
+        return (goalies, faced, values.reduce(0) { $0 + Int($1) }, goalies.count - values.count)
+    }
+
+    var finalizationIssue: String? {
+        for side in [false, true] {
+            let goalie = Int(state[side ? "homeGoalieId" : "awayGoalieId"]?.number ?? 0)
+            let attendance = ids(side ? "homeAttendance" : "awayAttendance")
+            guard goalie > 0, attendance.contains(goalie) else { return "Select a present goalie for \(team(side))." }
+            let stats = periodStats(side)
+            if stats.shots.reduce(0, +) < stats.goals.reduce(0, +) {
+                return "\(team(side)) needs at least one shot for each goal. Check shots by period."
+            }
+            let allocation = goalieShots(side)
+            guard allocation.goalies.isSubset(of: attendance) else { return "Check attendance for all \(team(side)) goalies." }
+            // The server can infer a split only when none of the team's entries are set.
+            if allocation.missing > 0 && allocation.missing < allocation.goalies.count {
+                return "Enter shots for every \(team(side)) goalie or clear all entries for automatic calculation."
+            }
+            if allocation.assigned > allocation.faced || (allocation.missing == 0 && allocation.assigned != allocation.faced) {
+                return "\(team(side)) goalie shots must total \(allocation.faced), excluding empty-net goals."
+            }
+        }
+        return nil
+    }
+
     func finalize() async {
         guard !busy, !conflict else { return }
+        if let issue = finalizationIssue {
+            cancelPendingFinalize()
+            error = issue
+            return
+        }
         let stars = ids("threeStars").filter { $0 > 0 }
         if !stars.isEmpty && (stars.count != 3 || Set(stars).count != 3) {
+            cancelPendingFinalize()
             error = "Select three different stars, or clear all three selections."; return
         }
+        let retry = pendingFinalize
         pause()
-        pendingFinalize = false
-        busy = true; defer { busy = false; scheduleSync() }
+        busy = true
+        defer {
+            busy = false
+            if pendingFinalize { scheduleSync(after: min(30, pow(2, Double(min(retries, 5))))) }
+        }
         if !final {
-            // Offline: keep the request and finish automatically once the game has synced.
-            guard await save() else { pendingFinalize = syncIssue != nil && !conflict; return }
+            pendingFinalize = true
+            persist()
+            guard await saveChanges() else {
+                if conflict || pending == nil { cancelPendingFinalize() }
+                return
+            }
         }
         do {
             if !preview {
+                if retry {
+                    // A lost POST response must not cause a second stats rebuild.
+                    let remote = try await request("native")
+                    guard let status = remote["status"]?.text, case .object(let saved) = remote["state"] else {
+                        throw URLError(.badServerResponse)
+                    }
+                    if status == "final" {
+                        state = saved
+                        completeFinalization()
+                        return
+                    }
+                }
                 if final {
                     _ = try await request("finalize", method: "POST", body: ["state": .object(state), "expectedState": .object(expected)])
                 } else {
                     _ = try await request("finalize", method: "POST", headers: ["x-state-updated-at": String(Int(state["updatedAt"]?.number ?? 0)), "x-state-revision": String(Int(state["revision"]?.number ?? 0))])
                 }
             }
-            payload?.status = "final"; dirty = false; editingFinal = false; error = nil; expected = state
-            if !preview { try? FileManager.default.removeItem(at: draftURL) }
+            completeFinalization()
         } catch {
-            self.error = error.localizedDescription
-            let code = (error as NSError).code
-            if code != 400 && code != 422 { conflict = true }
+            let failure = error as NSError
+            if !final && (failure.domain == NSURLErrorDomain || (failure.domain == "Scorekeeper" && failure.code == 0)) {
+                retries += 1
+                syncIssue = "Couldn’t confirm finalization · retrying automatically"
+                persist()
+            } else {
+                cancelPendingFinalize()
+                self.error = error.localizedDescription
+            }
         }
+    }
+    private func completeFinalization() {
+        lastPlay = nil; activeTimeout = nil
+        payload?.status = "final"
+        dirty = false
+        editingFinal = false
+        pendingFinalize = false
+        error = nil
+        syncIssue = nil
+        retries = 0
+        expected = state
+        updateDraft()
     }
     var readyToStart: Bool {
         [false, true].allSatisfy { home in
@@ -401,10 +551,56 @@ private struct ScoringDraft: Codable {
             })
         }
     }
-    func shot(_ home: Bool, delta: Int) {
+    func callTimeout(home: Bool, at date: Date = .now) {
+        guard editable, period > 0, !isShootout else { return }
+        if let activeTimeout, date.timeIntervalSince(activeTimeout.started) < 60 { return }
+        let id = UUID().uuidString
+        let seconds = clock(at: date)
+        let event: ScoringState = ["id": .string(id), "team": .string(slug(home)),
+                                   "period": .int(period), "clock": .string(Self.time(seconds))]
+        change("timeout") { state in
+            state["clockSeconds"] = .int(seconds)
+            state["clockRunning"] = .bool(false)
+            state["clockStartedAt"] = .null
+            var values = state["timeouts"]?.array ?? []
+            values.append(.object(event))
+            state["timeouts"] = .array(values)
+            let key = home ? "homeTimeoutsUsed" : "awayTimeoutsUsed"
+            state[key] = .int(Int(state[key]?.number ?? 0) + 1)
+        }
+        activeTimeout = (id, home, date)
+    }
+    private static func repairShootout(_ snapshot: ScoringState) -> ScoringState? {
+        guard case .object(var shootout) = snapshot["shootout"],
+              shootout["homeAttempts"] == nil || shootout["awayAttempts"] == nil else { return nil }
+        var repaired = snapshot
+        for key in ["homeAttempts", "awayAttempts"] where shootout[key] == nil {
+            shootout[key] = .array([])
+        }
+        repaired["shootout"] = .object(shootout)
+        return repaired
+    }
+
+    func recordAttempt(home: Bool, player: Int, scored: Bool) {
+        guard isShootout, player > 0 else { return }
+        change("shootout") { state in
+            state["period"] = .int(5); state["clockRunning"] = .bool(false); state["clockStartedAt"] = .null
+            var shootout = state["shootout"]?.object ?? [:]
+            let opponent = home ? "awayAttempts" : "homeAttempts"
+            if shootout[opponent] == nil { shootout[opponent] = .array([]) }
+            let key = home ? "homeAttempts" : "awayAttempts"
+            var attempts = shootout[key]?.array ?? []
+            attempts.append(.object(["playerId": .int(player), "scored": .bool(scored)]))
+            shootout[key] = .array(attempts)
+            state["shootout"] = .object(shootout)
+        }
+    }
+    func shot(_ home: Bool, delta: Int, in targetPeriod: Int? = nil) {
+        let target = targetPeriod ?? period
+        guard target > 0, target <= period, target <= 4 || payload?.isPlayoff == true else { return }
         let key = home ? "homeShots" : "awayShots"
         change("shots") { state in
-            var shots = state[key]?.array ?? []; let index = max(0, min(3, period - 1))
+            var shots = state[key]?.array ?? []; let index = min(3, target - 1)
             while shots.count <= index { shots.append(.int(0)) }
             shots[index] = .int(max(0, Int(shots[index].number) + delta)); state[key] = .array(shots)
         }
@@ -479,7 +675,6 @@ struct ScorekeeperScreen: View {
     @State private var confirmFinalize = false
     @State private var confirmReload = false
     @State private var confirmPeriod = false
-    @State private var activeTimeout: (home: Bool, started: Date)?
     @Environment(\.dismiss) private var dismiss
     init(game: Game, server: URL, cookies: [HTTPCookie]) {
         _model = StateObject(wrappedValue: NativeScorekeeper(game: game, server: server, cookies: cookies))
@@ -522,6 +717,9 @@ struct ScorekeeperScreen: View {
                 if !settingUp && model.payload != nil {
                     ToolbarItem(placement: .primaryAction) {
                         Menu {
+                            if model.editable, let title = model.undoTitle {
+                                Button(title, systemImage: "arrow.uturn.backward") { model.undoLastPlay() }
+                            }
                             Button("Edit rosters", systemImage: "person.2") { sheet = "rosters" }.accessibilityIdentifier("editRostersMenu")
                             Button("Game details", systemImage: "list.bullet") { sheet = "details" }
                             if !finishing && !model.final && model.period > 0 && model.period < 4 {
@@ -530,7 +728,7 @@ struct ScorekeeperScreen: View {
                             if !finishing && model.period == 4 && model.payload?.isPlayoff != true {
                                 Button("Start shootout") { model.pause(); model.change { $0["period"] = .int(5) } }
                             }
-                            if !finishing && !model.final && model.period == 5 && shootoutAttempts == 0 {
+                            if !finishing && !model.final && model.isShootout && shootoutAttempts == 0 {
                                 Button("Return to overtime") { model.setPeriod(4) }
                             }
                             if !model.final || model.editingFinal {
@@ -547,7 +745,7 @@ struct ScorekeeperScreen: View {
             }
         }
         .tint(LeagueStyle.orange)
-        .interactiveDismissDisabled(model.dirty || model.busy || closing)
+        .interactiveDismissDisabled(model.dirty || model.pendingFinalize || model.busy || closing)
         .task { model.setSyncActive(true); await model.load() }
         .onDisappear { model.setSyncActive(false) }
         .onChange(of: scenePhase) { _, phase in
@@ -597,9 +795,9 @@ struct ScorekeeperScreen: View {
     private func close() {
         closing = true
         Task {
-            if model.dirty && !model.final && !model.conflict { _ = await model.save() }
+            if (model.dirty || model.pendingFinalize) && !model.final && !model.conflict { _ = await model.save() }
             closing = false
-            if model.dirty { confirmClose = true } else { dismiss() }
+            if model.dirty || model.pendingFinalize { confirmClose = true } else { dismiss() }
         }
     }
     @ViewBuilder private var notices: some View {
@@ -618,7 +816,7 @@ struct ScorekeeperScreen: View {
         if model.pendingFinalize {
             Section {
                 Label("This game will be finalized automatically when you’re back online.", systemImage: "clock.arrow.circlepath").font(.footnote)
-                Button("Cancel finalization") { model.cancelPendingFinalize() }
+                Button("Cancel finalization") { model.cancelPendingFinalize() }.disabled(model.busy)
             }
         }
         if let issue = model.syncIssue, !model.localSaveFailed {
@@ -681,6 +879,7 @@ struct ScorekeeperScreen: View {
             } else {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Review the final result").font(.title2.bold())
+                    if let issue = model.finalizationIssue { Text(issue).font(.footnote).foregroundStyle(.red) }
                     Text("Check the score and shots. Choose three stars if you’d like.").font(.subheadline).foregroundStyle(.secondary)
                 }
             }
@@ -697,7 +896,7 @@ struct ScorekeeperScreen: View {
             HStack {
                 teamScore(false)
                 VStack(spacing: 4) {
-                    Text(model.final && !model.editingFinal ? "Final" : finishing ? "Review" : model.period == 0 ? "Pre-game" : model.period == 4 ? "Overtime" : model.period == 5 ? "Shootout" : "Period \(model.period)")
+                    Text(model.final && !model.editingFinal ? "Final" : finishing ? "Review" : model.periodTitle)
                         .font(.caption).foregroundStyle(.secondary)
                     if !finishing {
                         TimelineView(.periodic(from: .now, by: 1)) { context in
@@ -710,7 +909,7 @@ struct ScorekeeperScreen: View {
                 }.frame(maxWidth: .infinity)
                 teamScore(true)
             }
-            if !finishing && model.editable && model.period > 0 && model.period < 5 {
+            if !finishing && model.editable && model.period > 0 && !model.isShootout {
                 HStack(spacing: 12) {
                     if model.clock() > 0 {
                         Button { model.toggleClock() } label: { Label(model.running ? "Pause" : "Start clock", systemImage: model.running ? "pause.fill" : "play.fill").frame(maxWidth: .infinity) }
@@ -727,7 +926,7 @@ struct ScorekeeperScreen: View {
         return (shootout["homeAttempts"]?.array.count ?? 0) + (shootout["awayAttempts"]?.array.count ?? 0)
     }
     @ViewBuilder private var timeoutCountdown: some View {
-        if let timeout = activeTimeout {
+        if let timeout = model.activeTimeout {
             TimelineView(.periodic(from: .now, by: 1)) { context in
                 let remaining = 60 - Int(context.date.timeIntervalSince(timeout.started))
                 if remaining > 0 {
@@ -740,13 +939,17 @@ struct ScorekeeperScreen: View {
                             Text(model.team(timeout.home)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                         }
                         Spacer(minLength: 0)
-                        Button { activeTimeout = nil } label: { Image(systemName: "xmark.circle.fill").font(.title3).symbolRenderingMode(.hierarchical) }
+                        Button { model.activeTimeout = nil } label: { Image(systemName: "xmark.circle.fill").font(.title3).symbolRenderingMode(.hierarchical) }
                             .buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("Dismiss timeout timer")
                     }
                     .padding(.horizontal, 12).padding(.vertical, 8)
                     .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
                     .padding(.top, 4)
                     .accessibilityIdentifier("activeTimeout")
+                } else {
+                    Color.clear.frame(height: 0).onAppear {
+                        if model.activeTimeout?.id == timeout.id { model.activeTimeout = nil }
+                    }
                 }
             }
         }
@@ -798,7 +1001,7 @@ struct ScorekeeperScreen: View {
         Picker("Team", selection: $home) { Text(model.team(false)).tag(false); Text(model.team(true)).tag(true) }.pickerStyle(.segmented)
     }
     @ViewBuilder private var gameControls: some View {
-        if model.period == 5 || model.clock() == 0 { periodGuidance }
+        if model.isShootout || model.clock() == 0 { periodGuidance }
         Section {
             teamPicker
             HStack(spacing: 12) {
@@ -809,16 +1012,18 @@ struct ScorekeeperScreen: View {
                 }
                     .buttonStyle(.borderedProminent).tint(LeagueStyle.orange).accessibilityIdentifier("recordGoal")
                 Button { event = nil; model.pause(); sheet = "penalty" } label: { Label("Penalty", systemImage: "flag").frame(maxWidth: .infinity) }.buttonStyle(.bordered)
-            }.controlSize(.large).disabled(model.period == 0 || model.period == 5)
+            }.controlSize(.large).disabled(model.period == 0 || model.isShootout)
             let key = home ? "homeShots" : "awayShots"
             let shots = model.ids(key)
             let index = max(0, min(3, model.period - 1))
             Stepper("Shots · \(index == 3 ? "OT" : "P\(index + 1)"): \(shots.indices.contains(index) ? shots[index] : 0)", onIncrement: { model.shot(home, delta: 1) }, onDecrement: { model.shot(home, delta: -1) })
-                .disabled(model.period == 0 || model.period == 5)
+                .disabled(model.period == 0 || model.isShootout)
             HStack {
-                Button("Timeout") { useTimeout() }.disabled(model.period == 0 || model.period == 5)
+                Button("Timeout · \(Int(model.state[home ? "homeTimeoutsUsed" : "awayTimeoutsUsed"]?.number ?? 0)) used") {
+                    model.callTimeout(home: home)
+                }.disabled(model.period == 0 || model.isShootout || model.activeTimeout != nil)
                 Spacer()
-                Button(pulled ? "Return goalie" : "Pull goalie") { togglePull() }.disabled(model.period == 0 || model.period == 5)
+                Button(pulled ? "Return goalie" : "Pull goalie") { togglePull() }.disabled(model.period == 0 || model.isShootout)
             }.buttonStyle(.bordered)
         }
         recordedPlays
@@ -845,14 +1050,14 @@ struct ScorekeeperScreen: View {
     }
     private var periodGuidance: some View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
-            if model.period == 5 {
+            if model.isShootout {
                 Section("Shootout") {
                     Text("Choose a team below, then record each attempt.").font(.footnote).foregroundStyle(.secondary)
                     Button("Record shootout attempt") { sheet = "shootout" }
                     finishGameButton
                 }
             } else if model.clock(at: context.date) == 0 {
-                Section(model.period == 4 ? "Overtime complete" : "Period \(model.period) complete") {
+                Section("\(model.periodTitle) complete") {
                     if model.period < 3 {
                         Button("Start period \(model.period + 1)") { model.setPeriod(model.period + 1) }
                     } else if model.score(false) != model.score(true) {
@@ -865,7 +1070,7 @@ struct ScorekeeperScreen: View {
                             model.change { $0["period"] = .int(5) }
                         }
                     } else {
-                        Button("Continue overtime") { model.setPeriod(4) }
+                        Button("Start overtime \(model.period - 2)") { model.setPeriod(model.period + 1) }
                     }
                 }
             }
@@ -993,7 +1198,19 @@ struct ScorekeeperScreen: View {
         Section("Notes") {
             TextField("Game notes", text: Binding(get: { model.state["notes"]?.text ?? "" }, set: { value in model.change { $0["notes"] = .string(value) } }), axis: .vertical).lineLimit(3...8)
         }
-        if !model.list("goalieChanges").isEmpty { goalieAllocation }
+        if model.period > 0 {
+            Section("Correct shots by period") {
+                ForEach(1...min(4, model.period), id: \.self) { period in
+                    ForEach([false, true], id: \.self) { side in
+                        let count = model.periodStats(side).shots[period - 1]
+                        Stepper("\(model.team(side)) · \(period == 4 ? "OT" : "P\(period)") · \(count)",
+                                onIncrement: { model.shot(side, delta: 1, in: period) },
+                                onDecrement: { model.shot(side, delta: -1, in: period) })
+                    }
+                }
+            }
+        }
+        if !model.list("goalieChanges").isEmpty || model.state["goalieShotsAgainst"]?.object.isEmpty == false { goalieAllocation }
         officialsControls
     }
     private var goalieIDs: [Int] {
@@ -1004,6 +1221,14 @@ struct ScorekeeperScreen: View {
     private var goalieAllocation: some View {
         Section("Shots faced by goalie") {
             Text("For games with goalie changes, enter each goalie’s total shots against before finalizing.").font(.footnote).foregroundStyle(.secondary)
+            ForEach([false, true], id: \.self) { side in
+                let split = model.goalieShots(side)
+                if split.goalies.count > 1 {
+                    let difference = split.faced - split.assigned
+                    Text("\(model.team(side)) · \(abs(difference)) shots \(difference < 0 ? "over total" : "unassigned")")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+            }
             ForEach(goalieIDs, id: \.self) { id in
                 HStack {
                     Text(model.name(id))
@@ -1013,7 +1238,7 @@ struct ScorekeeperScreen: View {
                     }, set: { value in
                         model.change("shots") { state in
                             var values = state["goalieShotsAgainst"]?.object ?? [:]
-                            if let n = Int(value), n >= 0 { values[String(id)] = .int(n) } else if value.isEmpty { values.removeValue(forKey: String(id)) }
+                            if let n = Int(value), (0...Int(Int32.max)).contains(n) { values[String(id)] = .int(n) } else if value.isEmpty { values.removeValue(forKey: String(id)) }
                             state["goalieShotsAgainst"] = .object(values)
                         }
                     })).keyboardType(.numberPad).multilineTextAlignment(.trailing).frame(width: 60)
@@ -1055,16 +1280,6 @@ struct ScorekeeperScreen: View {
                 var ids = state[attendance]?.array ?? []; if !ids.contains(.int(id)) { ids.append(.int(id)) }; state[attendance] = .array(ids)
             }
         }
-    }
-    private func useTimeout() {
-        model.pause()
-        model.change("timeout") { state in
-            var values = state["timeouts"]?.array ?? []
-            values.append(.object(["id": .string(UUID().uuidString), "team": .string(model.slug(home)), "period": .int(model.period), "clock": .string(NativeScorekeeper.time(model.clock()))]))
-            state["timeouts"] = .array(values)
-            let key = home ? "homeTimeoutsUsed" : "awayTimeoutsUsed"; state[key] = .int(Int(state[key]?.number ?? 0) + 1)
-        }
-        activeTimeout = (home, .now)
     }
     private func removeTimeout(_ timeout: ScoringState) {
         model.change("timeout") { state in
@@ -1340,7 +1555,7 @@ private struct ScoringShootout: View {
                         Text("Select player").tag(0)
                         ForEach(model.roster(home)) { Text($0.name).tag($0.id) }
                     }
-                    HStack { Button("Goal") { add(true) }; Spacer(); Button("No goal") { add(false) } }.disabled(player == 0)
+                    HStack { Button("Goal") { add(true) }; Spacer(); Button("No goal") { add(false) } }.buttonStyle(.bordered).disabled(player == 0)
                 }
                 Section("Attempts") {
                     let values = model.state["shootout"]?.object[home ? "homeAttempts" : "awayAttempts"]?.array ?? []
@@ -1358,12 +1573,7 @@ private struct ScoringShootout: View {
         }.tint(LeagueStyle.orange)
     }
     private func add(_ scored: Bool) {
-        model.change("shootout") { state in
-            state["period"] = .int(5); state["clockRunning"] = .bool(false); state["clockStartedAt"] = .null
-            var shootout = state["shootout"]?.object ?? ["homeAttempts": .array([]), "awayAttempts": .array([])]
-            let key = home ? "homeAttempts" : "awayAttempts"; var attempts = shootout[key]?.array ?? []
-            attempts.append(.object(["playerId": .int(player), "scored": .bool(scored)])); shootout[key] = .array(attempts); state["shootout"] = .object(shootout)
-        }
+        model.recordAttempt(home: home, player: player, scored: scored)
         player = 0
     }
 }
