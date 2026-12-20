@@ -114,28 +114,6 @@ final class NativeScorekeeperTests: XCTestCase {
         XCTAssertTrue(model.list("timeouts").isEmpty)
     }
 
-    @MainActor func testTransferShotIsOneUndoableActionWithoutStoppingPlay() {
-        let model = NativeScorekeeper.sample()
-        model.setPeriod(2)
-        model.toggleClock()
-        let start = model.state["clockStartedAt"]
-        let entries = model.state["timing"]?.object["entries"]?.array.count ?? 0
-        model.moveShot(from: false, period: 1)
-        XCTAssertEqual(model.ids("awayShots"), [2, 0, 0])
-        XCTAssertEqual(model.ids("homeShots"), [5, 0, 0])
-        XCTAssertEqual(model.state["timing"]?.object["entries"]?.array.count, entries + 1)
-        XCTAssertTrue(model.canUndoShots)
-        model.undoLastPlay()
-        XCTAssertEqual(model.ids("awayShots"), [3, 0, 0])
-        XCTAssertEqual(model.ids("homeShots"), [4, 0, 0])
-        model.moveShot(from: true, period: 2)
-        model.moveShot(from: false, period: 3)
-        XCTAssertFalse(model.canUndoShots)
-        XCTAssertEqual(model.ids("homeShots"), [4, 0, 0])
-        XCTAssertEqual(model.state["clockStartedAt"], start)
-        XCTAssertTrue(model.running)
-    }
-
     @MainActor func testTimeoutPausesOnceUntilPlayRestarts() {
         let model = NativeScorekeeper.sample()
         model.state["clockRunning"] = .bool(true)

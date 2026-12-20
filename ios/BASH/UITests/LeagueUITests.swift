@@ -360,8 +360,8 @@ final class LeagueUITests: XCTestCase {
         XCTAssertTrue(app.buttons["homeShot"].waitForExistence(timeout: 10))
         app.buttons["homeShot"].tap()
         app.buttons["awayShot"].tap()
-        XCTAssertTrue(app.buttons["editHomeShots"].label == "Landsharks, 5 shots")
-        XCTAssertTrue(app.buttons["editAwayShots"].label == "Seals, 4 shots")
+        XCTAssertTrue(app.descendants(matching: .any)["homeShotCount"].label == "Landsharks, 5 shots")
+        XCTAssertTrue(app.descendants(matching: .any)["awayShotCount"].label == "Seals, 4 shots")
         let clockY = app.buttons["Start clock"].frame.midY
         capture("Shots for both teams")
 
@@ -400,7 +400,7 @@ final class LeagueUITests: XCTestCase {
         XCTAssertEqual(app.buttons["Pause"].frame.midY, clockY, accuracy: 1)
     }
 
-    @MainActor func testClockAndShotEditorsAndPanelAlignment() {
+    @MainActor func testClockEditorShotButtonsAndPanelAlignment() {
         let app = XCUIApplication()
         app.launchArguments = ["--native-scorekeeper-preview"]
         app.launch()
@@ -417,16 +417,10 @@ final class LeagueUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Game clock"].waitForExistence(timeout: 3))
         app.buttons["Cancel"].tap()
         XCTAssertTrue(start.waitForExistence(timeout: 3))
-        app.buttons["editAwayShots"].tap()
-        XCTAssertTrue(app.navigationBars["Correct shots"].waitForExistence(timeout: 3))
-        app.buttons["Move one shot"].tap()
-        app.buttons["Seals → Landsharks"].tap()
-        XCTAssertTrue(app.buttons["Undo shot change"].waitForExistence(timeout: 3))
-        capture("Correct shots by period")
-        app.buttons["Undo shot change"].tap()
-        app.navigationBars["Correct shots"].buttons["Done"].tap()
-        XCTAssertTrue(app.buttons["editAwayShots"].waitForExistence(timeout: 3))
-        XCTAssertEqual(app.buttons["editAwayShots"].label, "Seals, 3 shots")
+        app.buttons["awayShot"].tap()
+        app.buttons["removeAwayShot"].tap()
+        XCTAssertEqual(app.descendants(matching: .any)["awayShotCount"].label, "Seals, 3 shots")
+        XCTAssertEqual(app.descendants(matching: .any)["homeShotCount"].label, "Landsharks, 4 shots")
     }
 
     @MainActor func testGuidedScorekeeperSetupAndFinish() throws {
