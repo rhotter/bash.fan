@@ -66,6 +66,7 @@ private struct ScoringDraft: Codable {
     @Published var dirty = false
     @Published var conflict = false
     @Published var error: String?
+    @Published var activeTimeout: (id: String, home: Bool, started: Date)?
     @Published var editingFinal = false
     private(set) var expected: ScoringState = [:]
     private(set) var preview = false
@@ -114,14 +115,16 @@ private struct ScoringDraft: Codable {
     func activePenalties(at date: Date = .now) -> [ActivePenalty] {
         guard period > 0, period < 5 else { return [] }
         let regulation = payload?.periodLength ?? 1200, overtime = payload?.isPlayoff == true ? regulation : 300
-        let now = Self.elapsed(period: period, clockSeconds: clock(at: date), regulation: regulation, overtime: overtime)
+        let currentClock = clock(at: date)
+        let now = Self.elapsed(period: period, clockSeconds: currentClock, regulation: regulation, overtime: overtime)
         return list("penalties").compactMap { penalty -> ActivePenalty? in
             let minutes = Int(penalty["minutes"]?.number ?? 0)
             guard minutes > 0, minutes <= 5, (penalty["endedByGoalId"]?.text ?? "").isEmpty else { return nil }
             let start = Self.elapsed(period: Int(penalty["period"]?.number ?? 1), clockSeconds: GameLive.clockSeconds(penalty["clock"]?.text ?? "0:00"), regulation: regulation, overtime: overtime)
+            guard start <= now else { return nil }
             let adjusted = Int(penalty["adjustedEndElapsed"]?.number ?? 0)
             let remaining = min((adjusted > 0 ? adjusted : start + minutes * 60) - now, minutes * 60)
-            return remaining > 0 ? ActivePenalty(penalty: penalty, remaining: remaining) : nil
+            return remaining > 0 ? ActivePenalty(penalty: penalty, remaining: remaining, releaseClock: currentClock >= remaining ? currentClock - remaining : nil) : nil
         }.sorted { $0.remaining < $1.remaining }
     }
     /// `true` when the home team has the man advantage, `false` for away, `nil` at even strength.
@@ -227,6 +230,10 @@ private struct ScoringDraft: Codable {
         guard next != before else { return }
         pendingFinalize = false
         state = next
+        if let activeTimeout, running || before["period"] != next["period"] ||
+            (before["timeouts"] != next["timeouts"] && !list("timeouts").contains(where: { $0.idString == activeTimeout.id })) {
+            self.activeTimeout = nil
+        }
         let now = Date.now.timeIntervalSince1970 * 1000
         state["updatedAt"] = .number(max(now.rounded(), (before["updatedAt"]?.number ?? 0) + 1))
         var timing = state["timing"]?.object ?? [:]
@@ -401,6 +408,25 @@ private struct ScoringDraft: Codable {
             })
         }
     }
+    func callTimeout(home: Bool, at date: Date = .now) {
+        guard editable, (1...4).contains(period) else { return }
+        if let activeTimeout, date.timeIntervalSince(activeTimeout.started) < 60 { return }
+        let id = UUID().uuidString
+        let seconds = clock(at: date)
+        let event: ScoringState = ["id": .string(id), "team": .string(slug(home)),
+                                   "period": .int(period), "clock": .string(Self.time(seconds))]
+        change("timeout") { state in
+            state["clockSeconds"] = .int(seconds)
+            state["clockRunning"] = .bool(false)
+            state["clockStartedAt"] = .null
+            var values = state["timeouts"]?.array ?? []
+            values.append(.object(event))
+            state["timeouts"] = .array(values)
+            let key = home ? "homeTimeoutsUsed" : "awayTimeoutsUsed"
+            state[key] = .int(Int(state[key]?.number ?? 0) + 1)
+        }
+        activeTimeout = (id, home, date)
+    }
     func shot(_ home: Bool, delta: Int) {
         let key = home ? "homeShots" : "awayShots"
         change("shots") { state in
@@ -479,7 +505,6 @@ struct ScorekeeperScreen: View {
     @State private var confirmFinalize = false
     @State private var confirmReload = false
     @State private var confirmPeriod = false
-    @State private var activeTimeout: (home: Bool, started: Date)?
     @Environment(\.dismiss) private var dismiss
     init(game: Game, server: URL, cookies: [HTTPCookie]) {
         _model = StateObject(wrappedValue: NativeScorekeeper(game: game, server: server, cookies: cookies))
@@ -727,7 +752,7 @@ struct ScorekeeperScreen: View {
         return (shootout["homeAttempts"]?.array.count ?? 0) + (shootout["awayAttempts"]?.array.count ?? 0)
     }
     @ViewBuilder private var timeoutCountdown: some View {
-        if let timeout = activeTimeout {
+        if let timeout = model.activeTimeout {
             TimelineView(.periodic(from: .now, by: 1)) { context in
                 let remaining = 60 - Int(context.date.timeIntervalSince(timeout.started))
                 if remaining > 0 {
@@ -740,13 +765,18 @@ struct ScorekeeperScreen: View {
                             Text(model.team(timeout.home)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                         }
                         Spacer(minLength: 0)
-                        Button { activeTimeout = nil } label: { Image(systemName: "xmark.circle.fill").font(.title3).symbolRenderingMode(.hierarchical) }
+                        Button { model.activeTimeout = nil } label: { Image(systemName: "xmark.circle.fill").font(.title3).symbolRenderingMode(.hierarchical) }
                             .buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("Dismiss timeout timer")
                     }
                     .padding(.horizontal, 12).padding(.vertical, 8)
                     .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
                     .padding(.top, 4)
+                    .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("activeTimeout")
+                } else {
+                    Color.clear.frame(height: 0).onAppear {
+                        if model.activeTimeout?.id == timeout.id { model.activeTimeout = nil }
+                    }
                 }
             }
         }
@@ -767,6 +797,12 @@ struct ScorekeeperScreen: View {
                                 Text("\(penalty["infraction"]?.text ?? "Penalty") · \(Int(penalty["minutes"]?.number ?? 0)) min").font(.caption).foregroundStyle(.secondary).lineLimit(1)
                             }
                             Spacer(minLength: 0)
+                            if let release = item.releaseClock {
+                                VStack(alignment: .trailing) {
+                                    Text("Out at").font(.caption2).foregroundStyle(.secondary)
+                                    Text(NativeScorekeeper.time(release)).font(.subheadline.monospacedDigit())
+                                }
+                            }
                         }
                         .padding(.horizontal, 12).padding(.vertical, 8)
                         .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
@@ -797,8 +833,36 @@ struct ScorekeeperScreen: View {
     private var teamPicker: some View {
         Picker("Team", selection: $home) { Text(model.team(false)).tag(false); Text(model.team(true)).tag(true) }.pickerStyle(.segmented)
     }
+    private func shotRow(_ side: Bool) -> some View {
+        let shots = model.ids(side ? "homeShots" : "awayShots")
+        let index = model.period - 1
+        let count = shots.indices.contains(index) ? shots[index] : 0
+        return HStack {
+            TeamLogo(slug: model.slug(side), size: 28)
+            Text(model.team(side)).lineLimit(1).minimumScaleFactor(0.75)
+            Spacer()
+            Button { model.shot(side, delta: -1) } label: {
+                Image(systemName: "minus").frame(width: 44, height: 44).contentShape(Rectangle())
+            }
+            .disabled(count == 0)
+            .accessibilityLabel("Remove shot for \(model.team(side))")
+            Text(String(count)).font(.headline.monospacedDigit()).frame(minWidth: 28)
+                .accessibilityLabel("\(model.team(side)), \(count) shots")
+            Button { model.shot(side, delta: 1) } label: {
+                Image(systemName: "plus").frame(width: 44, height: 44).contentShape(Rectangle())
+            }
+            .accessibilityLabel("Add shot for \(model.team(side))")
+            .accessibilityIdentifier(side ? "homeShot" : "awayShot")
+        }.buttonStyle(.borderless).listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 8))
+    }
     @ViewBuilder private var gameControls: some View {
         if model.period == 5 || model.clock() == 0 { periodGuidance }
+        if (1...4).contains(model.period) {
+            Section(model.period == 4 ? "Shots · OT" : "Shots · P\(model.period)") {
+                shotRow(false)
+                shotRow(true)
+            }
+        }
         Section {
             teamPicker
             HStack(spacing: 12) {
@@ -810,13 +874,16 @@ struct ScorekeeperScreen: View {
                     .buttonStyle(.borderedProminent).tint(LeagueStyle.orange).accessibilityIdentifier("recordGoal")
                 Button { event = nil; model.pause(); sheet = "penalty" } label: { Label("Penalty", systemImage: "flag").frame(maxWidth: .infinity) }.buttonStyle(.bordered)
             }.controlSize(.large).disabled(model.period == 0 || model.period == 5)
-            let key = home ? "homeShots" : "awayShots"
-            let shots = model.ids(key)
-            let index = max(0, min(3, model.period - 1))
-            Stepper("Shots · \(index == 3 ? "OT" : "P\(index + 1)"): \(shots.indices.contains(index) ? shots[index] : 0)", onIncrement: { model.shot(home, delta: 1) }, onDecrement: { model.shot(home, delta: -1) })
-                .disabled(model.period == 0 || model.period == 5)
             HStack {
-                Button("Timeout") { useTimeout() }.disabled(model.period == 0 || model.period == 5)
+                Button {
+                    model.callTimeout(home: home)
+                } label: {
+                    Label(model.activeTimeout == nil ? "Timeout" : "In timeout", systemImage: "timer")
+                        .frame(minHeight: 34).contentShape(Rectangle())
+                }
+                .disabled(model.period == 0 || model.period == 5 || model.activeTimeout != nil)
+                .accessibilityLabel("Timeout for \(model.team(home))")
+                .accessibilityIdentifier("recordTimeout")
                 Spacer()
                 Button(pulled ? "Return goalie" : "Pull goalie") { togglePull() }.disabled(model.period == 0 || model.period == 5)
             }.buttonStyle(.bordered)
@@ -1056,16 +1123,6 @@ struct ScorekeeperScreen: View {
             }
         }
     }
-    private func useTimeout() {
-        model.pause()
-        model.change("timeout") { state in
-            var values = state["timeouts"]?.array ?? []
-            values.append(.object(["id": .string(UUID().uuidString), "team": .string(model.slug(home)), "period": .int(model.period), "clock": .string(NativeScorekeeper.time(model.clock()))]))
-            state["timeouts"] = .array(values)
-            let key = home ? "homeTimeoutsUsed" : "awayTimeoutsUsed"; state[key] = .int(Int(state[key]?.number ?? 0) + 1)
-        }
-        activeTimeout = (home, .now)
-    }
     private func removeTimeout(_ timeout: ScoringState) {
         model.change("timeout") { state in
             state["timeouts"] = .array((state["timeouts"]?.array ?? []).filter { $0.object["id"] != timeout["id"] })
@@ -1077,6 +1134,7 @@ struct ScorekeeperScreen: View {
 struct ActivePenalty: Identifiable {
     let penalty: ScoringState
     let remaining: Int
+    let releaseClock: Int?
     var id: String { penalty["id"]?.text ?? "" }
 }
 private struct ScoringPlay: Identifiable {
@@ -1100,14 +1158,23 @@ private struct ScoringEventEditor: View {
     @State private var period = 1
     @State private var minutes = 0
     @State private var seconds = 0
-    @State private var infraction = "Tripping"
+    private static let infractions = [
+        "Boarding", "Cross-Checking", "Delay of Game", "Elbowing", "Fighting",
+        "High-Sticking", "Holding", "Hooking", "Interference", "Roughing",
+        "Slashing", "Too Many Players", "Tripping", "Unsportsmanlike"
+    ]
+    @State private var selection = ""
+    @State private var customInfraction = ""
+    private var infraction: String {
+        selection == "Other" ? customInfraction.trimmingCharacters(in: .whitespacesAndNewlines) : selection
+    }
     @State private var penaltyMinutes = 2
     @State private var ppg = false
     @State private var shg = false
     @State private var eng = false
     private var valid: Bool {
         player > 0 && (assist1 == 0 || assist1 != player) && (assist2 == 0 || assist2 != player && assist2 != assist1)
-        && (scoring || !infraction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        && (scoring || !infraction.isEmpty)
         && minutes * 60 + seconds <= (period >= 4 && model.payload?.isPlayoff != true ? 300 : model.payload?.periodLength ?? 1200)
     }
     var body: some View {
@@ -1119,7 +1186,14 @@ private struct ScoringEventEditor: View {
                         playerPicker("First assist", selection: $assist1)
                         playerPicker("Second assist", selection: $assist2)
                     } else {
-                        TextField("Infraction", text: $infraction)
+                        Picker("Infraction", selection: $selection) {
+                            Text("Select penalty").tag("")
+                            ForEach(Self.infractions, id: \.self) { Text($0).tag($0) }
+                            Text("Other").tag("Other")
+                        }.pickerStyle(.menu).accessibilityIdentifier("infractionPicker")
+                        if selection == "Other" {
+                            TextField("Describe infraction", text: $customInfraction)
+                        }
                         Picker("Minutes", selection: $penaltyMinutes) { ForEach([2, 4, 5, 10], id: \.self) { Text("\($0) min").tag($0) } }
                     }
                 }
@@ -1152,7 +1226,11 @@ private struct ScoringEventEditor: View {
             minutes = value / 60; seconds = value % 60; period = Int(original?["period"]?.number ?? Double(max(1, model.period)))
             player = Int(original?[scoring ? "scorerId" : "playerId"]?.number ?? 0)
             assist1 = Int(original?["assist1Id"]?.number ?? 0); assist2 = Int(original?["assist2Id"]?.number ?? 0)
-            infraction = original?["infraction"]?.text ?? "Tripping"; penaltyMinutes = Int(original?["minutes"]?.number ?? 2)
+            if let saved = original?["infraction"]?.text {
+                selection = Self.infractions.contains(saved) ? saved : "Other"
+                customInfraction = saved
+            }
+            penaltyMinutes = Int(original?["minutes"]?.number ?? 2)
             let flags = original?["flags"]?.array.map(\.text) ?? []
             ppg = flags.contains("PPG"); shg = flags.contains("SHG"); eng = flags.contains("ENG")
             // New goals start with the strength implied by the penalties being served.

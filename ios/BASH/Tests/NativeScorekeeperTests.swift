@@ -51,6 +51,32 @@ final class NativeScorekeeperTests: XCTestCase {
         XCTAssertNil(model.list("penalties").first?["endedByGoalId"])
         XCTAssertEqual(model.score(false), 0)
     }
+    @MainActor func testTimeoutStopsPlayAndFreezesPenaltyUntilRestart() {
+        let model = NativeScorekeeper.sample()
+        model.state["clockSeconds"] = .int(639)
+        model.putEvent(["id": .string("roughing"), "team": .string("seals"), "playerId": .int(1),
+                        "period": .int(1), "clock": .string("10:39"), "minutes": .int(2),
+                        "infraction": .string("Roughing")], collection: "penalties")
+        XCTAssertEqual(model.activePenalties().first?.releaseClock, 519)
+        model.state["clockRunning"] = .bool(true)
+        model.state["clockStartedAt"] = .number(1_000_000)
+        let date = Date(timeIntervalSince1970: 1010)
+        model.callTimeout(home: true, at: date)
+        model.callTimeout(home: false, at: date)
+        XCTAssertFalse(model.running)
+        XCTAssertEqual(model.clock(), 629)
+        XCTAssertEqual(model.activePenalties().first?.remaining, 110)
+        XCTAssertEqual(model.activePenalties().first?.releaseClock, 519)
+        XCTAssertEqual(model.list("timeouts").count, 1)
+        XCTAssertEqual(model.list("timeouts").first?["clock"], .string("10:29"))
+        XCTAssertEqual(model.list("timeouts").first?["team"], .string("landsharks"))
+        XCTAssertEqual(model.state["homeTimeoutsUsed"], .int(1))
+        XCTAssertEqual(model.state["awayTimeoutsUsed"], .int(0))
+        XCTAssertEqual(model.activeTimeout?.started, date)
+        model.toggleClock()
+        XCTAssertNil(model.activeTimeout)
+    }
+
     @MainActor func testActivePenaltiesCountDownWithGameClock() {
         let model = NativeScorekeeper.sample()
         model.state["clockSeconds"] = .int(1050)

@@ -353,6 +353,36 @@ final class LeagueUITests: XCTestCase {
         capture("Native attendance")
     }
 
+    @MainActor func testShotsPenaltyAndTimeout() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--native-scorekeeper-preview"]
+        app.launch()
+        XCTAssertTrue(app.buttons["homeShot"].waitForExistence(timeout: 10))
+        app.buttons["homeShot"].tap()
+        app.buttons["awayShot"].tap()
+        XCTAssertTrue(app.staticTexts["Landsharks, 5 shots"].exists)
+        XCTAssertTrue(app.staticTexts["Seals, 4 shots"].exists)
+        capture("Shots for both teams")
+
+        app.buttons["Penalty"].tap()
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Player'")).firstMatch.tap()
+        app.buttons["Alex Lee"].tap()
+        XCTAssertFalse(app.buttons["saveScoringEvent"].isEnabled)
+        app.buttons["infractionPicker"].tap()
+        XCTAssertTrue(app.buttons["Roughing"].waitForExistence(timeout: 3))
+        capture("Choose infraction")
+        app.buttons["Roughing"].tap()
+        app.buttons["saveScoringEvent"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["activePenalty"].waitForExistence(timeout: 5))
+        capture("Penalty countdown and release clock")
+        app.buttons["Start clock"].tap()
+        app.buttons["recordTimeout"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["activeTimeout"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["Start clock"].exists)
+        XCTAssertFalse(app.buttons["recordTimeout"].isEnabled)
+        capture("Timeout pauses play")
+    }
+
     @MainActor func testGuidedScorekeeperSetupAndFinish() throws {
         let app = XCUIApplication()
         app.launchArguments = ["--native-scorekeeper-preview", "--pregame"]
