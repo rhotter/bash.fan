@@ -146,7 +146,7 @@ private struct ScoringDraft: Codable {
             guard start <= now else { return nil }
             let adjusted = Int(penalty["adjustedEndElapsed"]?.number ?? 0)
             let remaining = min((adjusted > 0 ? adjusted : start + minutes * 60) - now, minutes * 60)
-            return remaining > 0 ? ActivePenalty(penalty: penalty, remaining: remaining, releaseClock: currentClock >= remaining ? currentClock - remaining : nil) : nil
+            return remaining > 0 ? ActivePenalty(penalty: penalty, remaining: remaining) : nil
         }.sorted { $0.remaining < $1.remaining }
     }
     /// `true` when the home team has the man advantage, `false` for away, `nil` at even strength.
@@ -989,9 +989,9 @@ struct ScorekeeperScreen: View {
             if !finishing && model.editable && model.period > 0 && !model.isShootout && model.clock() > 0 {
                 Button { model.toggleClock() } label: {
                     Label(model.running ? "Pause" : "Start clock", systemImage: model.running ? "pause.fill" : "play.fill")
-                        .font(.title3.bold()).foregroundStyle(.black)
+                        .font(.title3.bold()).foregroundStyle(.white)
                         .frame(maxWidth: .infinity, minHeight: 58)
-                        .clockControlSurface(Capsule(), tint: LeagueStyle.orange)
+                        .clockControlSurface(Capsule(), tint: Color(red: 0.73, green: 0.32, blue: 0.025))
                         .contentShape(Rectangle())
                 }.buttonStyle(.plain)
             }
@@ -1074,17 +1074,10 @@ struct ScorekeeperScreen: View {
                     .font(.caption).foregroundStyle(.secondary).lineLimit(2)
             }
             Spacer(minLength: 0)
-            if let release = item.releaseClock {
-                VStack(alignment: .trailing, spacing: 1) {
-                    Text("Out at").font(.caption2.weight(.medium)).foregroundStyle(.secondary)
-                    Text(NativeScorekeeper.time(release)).font(.headline.monospacedDigit())
-                }.fixedSize()
-            }
         }
         .timerCard()
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(team), \(name), \(infraction), \(item.remaining / 60) minutes \(item.remaining % 60) seconds left")
-        .accessibilityValue(item.releaseClock.map { "Out at \(NativeScorekeeper.time($0))" } ?? "")
         .accessibilityIdentifier("activePenalty")
     }
     private func teamScore(_ home: Bool) -> some View {
@@ -1498,7 +1491,6 @@ struct ScorekeeperScreen: View {
 struct ActivePenalty: Identifiable {
     let penalty: ScoringState
     let remaining: Int
-    let releaseClock: Int?
     var id: String { penalty["id"]?.text ?? "" }
 }
 private struct ScoringPlay: Identifiable {
